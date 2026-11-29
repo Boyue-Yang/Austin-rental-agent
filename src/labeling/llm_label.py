@@ -40,7 +40,7 @@ from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPICS, cons
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
 # Bump when the prompt changes. Responses are cached per model, label schema version and prompt version.
-PROMPT_VERSION = "p5"  # p5: guideline v1.2 with move-out = leasing + fees, appearance words = unit_building
+PROMPT_VERSION = "p6"  # p6: narrower leasing-team clarification, appearance words only for the unit / building
 # A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
 SHORT_MAX_WORDS = 10
 
@@ -71,7 +71,14 @@ SCHEMA = {
 # Rules decided in the dev review that are not written in the guideline itself.
 CLARIFICATIONS = """\
 ## Clarifications
-- "Enjoyed working with the leasing agents / onboarding team" -> `leasing_process = pos` and `staff_management = pos`.
+- "Enjoyed working with the leasing agents / onboarding team" -> `leasing_process = pos` and `staff_management = pos`,
+  but ONLY when the review describes the leasing / move-in steps themselves (application, signing, move-in process).
+  A review that only praises a person, even with words like "onboarding", "helped me find my apartment" or
+  "great tour", follows the review-type steps as usual: often `staff_shoutout` with only `staff_management` set.
+- Appearance words ("beautiful", "gorgeous", "stunning") count as `unit_building = pos` only when they describe the
+  unit or building itself: the apartment, the rooms, the building, the property, the views. They do not count when
+  they describe staff, the experience, the community or the review in general ("beautiful experience",
+  "beautiful people"). Vague "nice / great / good place" -> no topic.
 - Pest or rodent droppings -> `pests_mold = neg` and `cleanliness = neg`.
 - Complaining that there are no rent concessions / specials -> `fees_deposit = neg`.
 - When a lease term itself is the problem (a policy in the lease the author objects to) -> `leasing_process = neg`."""
