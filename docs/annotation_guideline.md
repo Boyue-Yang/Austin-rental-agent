@@ -89,6 +89,7 @@ The repair **service** only: whether repair and service requests get answered (i
 Whether the equipment inside the unit works and how good it is: appliances (fridge, dishwasher, oven/stove, microwave, in-unit washer/dryer, disposal), AC and heating, water (leaks, water pressure, hot water, water shut-offs), plumbing and toilets, electricity, internet/cable, cabinets, closets, windows, blinds, ceiling fans, furniture that breaks.
 - `pos`: "updated appliances", "in-unit washer and dryer", "the AC works great". `neg`: "our AC sometimes stops working", "broken fridge and dishwasher", "internet is horrible", "water shut off for days".
 - Something that keeps breaking → `neg` here. Add `maintenance_repairs` only if the review says how the repair went (fast → `pos`; ignored, slow, or not holding → `neg`).
+- Damage done by other people (windows smashed by vandals, doors broken in a break-in) → `safety_security`, not here (G0071).
 - Shared facilities (pool, gym, shared laundry room, study rooms) → `amenities`. Roof leaks, collapsing ceilings, cracked walls, wonky floors (the structure) → `unit_building`.
 
 ### `elevators_access`
@@ -122,13 +123,14 @@ Parking availability, garage, towing, guest parking, parking cost.
 
 ### `staff_management`
 Staff and management attitude, communication, responsiveness, accountability, front desk, leasing office behavior, corporate.
+- Corporate / the management company counts here too: "office staff are nice but bound by corporate policy" → praise + complaint → `neg` (G0076).
 - `pos`: "staff are friendly and helpful". `neg`: "never answer emails", "rude front desk", "management doesn't care".
 - A `staff_shoutout` review **must** have `staff_management` set.
 - Maintenance staff: see `maintenance_repairs`. Judging their work → `maintenance_repairs`; judging the people (named, or awesome / nice / friendly about them) → also here.
 
 ### `leasing_process`
 Tours, applications, lease signing, renewals, move-in day logistics, unit not ready on move-in date, guarantor requirements, and the move-out procedure (notice, inspection, how the final payment is handled).
-- Lease enforcement is also here: default / late notices, lease violations, early termination and lease-break terms, eviction. The money side of the same event (the amount owed, late fees) → also `fees_deposit`. A plain billing mistake with no lease action ("charged the same deposit twice") → `fees_deposit` only.
+- Lease enforcement is also here: default / late notices, lease violations, early termination and lease-break terms, eviction. The money side of the same event (the amount owed, late fees) → also `fees_deposit`. A plain billing mistake with no lease action ("charged the same deposit twice", a wrong past-due balance, a refunded deposit wrongly sent to collections) → `fees_deposit` only. Move-out deductions ("kept our deposit for damage") → `fees_deposit` only. But a messy move-out procedure (conflicting final statements, disputes ignored) → `leasing_process` too (G0054). Early termination or denied renewals ("the only solution is to move out and break the contract") → `leasing_process` (G0065).
 - A judged tour ("great tour", "rushed the tour") counts here, and also under `staff_management` when the agent is judged.
 - The steps before moving in and at renewal: is the process smooth? Money problems during the stay (double-charged deposit, billing errors) → `fees_deposit` only. If the problem happened at the signing / renewal step itself ("they never told me about this fee when I signed", "lease terms changed at renewal"), label both.
 - `pos`: "application process was smooth". `neg`: "move-in date delayed three times", "lease terms changed after signing".
@@ -149,6 +151,7 @@ Shared facilities and services: pool, gym, study rooms, rooftop, events, coffee,
 ### `unit_building`
 The fixed traits of the unit and building: size, layout, natural light, views, finishes (counters, floors) and furniture style or quality, structure (roof, ceilings, walls), renovation, age and build quality, overall condition ("well maintained", "in great shape"), whether it matches the advertising.
 - Age alone is a fact: "older apartments, but I was very satisfied" → empty. Age with a judgment: "old and run-down", "Disrepair, musty, and poor quality", "you get what you pay for, barely livable" → `neg` (but a concession like "older, you get what you pay for, but I had no major issues" follows the conclusion → `pos`, G0062); "newly renovated" → `pos`. ("Updated appliances" → `unit_facilities = pos`.)
+- A vague overall judgment ("overall it's a beautiful place to live") is not about the unit: leave empty (G0041).
 - `pos`: "spacious units with great views". `neg`: "cheap construction, falling apart", "nothing like the photos".
 
 ### `location`
@@ -175,7 +178,7 @@ Location, neighborhood, walkability, distance to campus / downtown / stores.
 5. **Only this property.** Ignore comparisons with the author's previous apartment.
 6. **The author's claims count.** "There are roaches" → `neg`, even if you can't verify it. Pure hearsay ("I heard there might be roaches") → empty.
 7. **Updates in the same review.** If the author updates an earlier complaint ("UPDATE: they finally fixed it"), label the final state
-   per topic, but if a problem lasted unreasonably long before being fixed, keep `neg` and note it.
+   per topic, but if a problem lasted unreasonably long before being fixed, keep `neg` and note it. A bad staff member who "has since been replaced", with the rest of the staff praised → `staff_management = pos` (G0078).
 8. **Sarcasm**: label the intended meaning ("Love waking up to the fire alarm at 3am" → `noise = neg`).
 9. **Content outside the 14 topics**: use the nearest topic if it clearly fits, otherwise leave empty. Do not invent topics. "Friendly neighbors" has no topic.
 10. **Company pages**: some places are management companies (e.g. "CWS Apartment Homes") whose reviews describe other properties. Label the text normally.

@@ -6,7 +6,7 @@ Usage:
     python -m src.labeling.llm_label --split dev --model claude-sonnet-5-5 --max-cost 2
     python -m src.labeling.llm_label --input data/processed/labels/train_pool_v1.csv --max-cost 20 --workers 8
 
-- Prompt: sections 3-6 of docs/annotation_guideline.md (v1.2) as a cached system prompt; the user turn carries the
+- Prompt: sections 3-6 of docs/annotation_guideline.md (v1.2, dev ids stripped) plus CLARIFICATIONS, as a cached system prompt; the user turn carries the
   star rating, property name and review text (what the human annotator sees).
 - Output is constrained to a JSON schema (structured outputs), then checked with consistency_errors();
   one retry on a rule violation that tells the model what was wrong, then the violation is logged.
@@ -36,7 +36,7 @@ from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPICS, cons
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
 # Bump when the prompt changes. Responses are cached per model, label schema version and prompt version.
-PROMPT_VERSION = "p3"  # p3: guideline v1.2 sections 3-6, addenda A/B removed
+PROMPT_VERSION = "p4"  # p4: final guideline v1.2 (after the 25-cell dev review), dev ids stripped, clarifications
 # A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
 SHORT_MAX_WORDS = 10
 
@@ -63,9 +63,24 @@ SCHEMA = {
 }
 
 
-def system_prompt() -> str:
+# Rules decided in the dev review that are not written in the guideline itself.
+CLARIFICATIONS = """\
+## Clarifications
+- "Enjoyed working with the leasing agents / onboarding team" -> `leasing_process = pos` and `staff_management = pos`.
+- Pest or rodent droppings -> `pests_mold = neg` and `cleanliness = neg`.
+- Complaining that there are no rent concessions / specials -> `fees_deposit = neg`.
+- When a lease term itself is the problem (a policy in the lease the author objects to) -> `leasing_process = neg`."""
+
+
+def guideline_rules() -> str:
+    """Sections 3-6 of the guideline, without the dev sample_id references (they mean nothing to the model)."""
     text = GUIDELINE.read_text(encoding="utf-8")
-    start, end = text.index("## 3. Review type"), text.index("## 7.")
+    text = text[text.index("## 3. Review type"):text.index("## 7.")].strip()
+    text = re.sub(r" \(G\d{4}\)", "", text)        # "... → `pests_mold` (G0022)."
+    return re.sub(r", G\d{4}(?=\))", "", text)      # "(... → `pos`, G0062)"
+
+
+def system_prompt() -> str:
     return (
         "You label apartment reviews from Google Maps (Austin, Texas) for a housing research project.\n"
         "Apply the annotation guideline below exactly, even where you would personally judge a case differently.\n"
@@ -75,7 +90,7 @@ def system_prompt() -> str:
         "Check the type constraints before answering: `generic` has no topics; `staff_shoutout` has only\n"
         "`staff_management`, and it is `pos` or `neg`.\n\n"
         f"The {len(TOPICS)} topics are: {', '.join(TOPICS)}.\n\n"
-        "<guideline>\n" + text[start:end].strip() + "\n</guideline>"
+        "<guideline>\n" + guideline_rules() + "\n\n" + CLARIFICATIONS + "\n</guideline>"
     )
 
 
