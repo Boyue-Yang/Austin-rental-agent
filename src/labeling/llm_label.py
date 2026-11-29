@@ -34,7 +34,23 @@ from src.labeling.common import LABELS_DIR, LLM_RAW_DIR, PRED_COLUMNS, PRED_DIR,
 from src.labeling.schema import REVIEW_TYPES, TOPICS, consistency_errors
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
-PROMPT_VERSION = "v1"
+# Bump when the prompt changes: responses are cached per model and prompt version.
+PROMPT_VERSION = "v1-short-addendum"
+
+# Rule decided in the annotation review (2026-11-28), not yet merged into docs/annotation_guideline.md.
+# Reconcile with the guideline text when the annotation review is finished.
+ADDENDUM = """\
+## Addendum (2026-11-28): short reviews; this overrides step 4 of section 3 and its examples
+- A short review that clearly judges a specific topic is NOT `generic`: label it `lived_experience` and label that
+  topic `pos` or `neg`. Examples: "Great area" -> `lived_experience`, `location = pos`;
+  "Maintenance is quick" -> `lived_experience`, `maintenance_repairs = pos`;
+  "Nice place, great area" -> `lived_experience`, `location = pos`.
+- Only a review with no judgment of any specific topic stays `generic` with no topics
+  ("Very good", "Love it!", "Great place to live!", "Worst apartment ever").
+- Steps 1-3 of section 3 still come first: a review only about staff is still `staff_shoutout`, and a
+  review only about touring / applying / signing by someone who has not lived there is still `prospective`.
+- Set `short` to true when the review is a brief one- or two-judgment review that got a type other than
+  `generic` only because of this addendum (it would have been `generic` before). Otherwise `short` is false."""
 
 # USD per million tokens: input, output. Cache writes cost 1.25x input, cache reads 0.1x input.
 PRICES = {
@@ -53,8 +69,9 @@ SCHEMA = {
             "required": list(TOPICS),
             "additionalProperties": False,
         },
+        "short": {"type": "boolean"},
     },
-    "required": ["review_type", "topics"],
+    "required": ["review_type", "topics", "short"],
     "additionalProperties": False,
 }
 
@@ -70,7 +87,7 @@ def system_prompt() -> str:
         "The star rating and property name are context only: every label must be supported by the review text.\n"
         "Check the type constraints before answering: `generic` has no topics; `staff_shoutout` has only\n"
         "`staff_management`, and it is `pos` or `neg`.\n\n"
-        "<guideline>\n" + text[start:end].strip() + "\n</guideline>"
+        "<guideline>\n" + text[start:end].strip() + "\n\n" + ADDENDUM + "\n</guideline>"
     )
 
 
@@ -89,7 +106,7 @@ def call_cost(model: str, usage: dict) -> float:
 def parse(message) -> dict:
     text = next(b.text for b in message.content if b.type == "text")
     data = json.loads(text)
-    return {"review_type": data["review_type"],
+    return {"review_type": data["review_type"], "short": bool(data.get("short", False)),
             "topics": {t: None if v == "none" else v for t, v in data["topics"].items()}}
 
 
@@ -103,7 +120,7 @@ class Labeler:
         self.model, self.effort, self.max_cost = model, effort, max_cost
         self.system = system_prompt()
         self.spent, self.lock, self.stop = 0.0, threading.Lock(), threading.Event()
-        self.cache_dir = LLM_RAW_DIR / model
+        self.cache_dir = LLM_RAW_DIR / model / PROMPT_VERSION
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def request(self, messages):
@@ -202,11 +219,11 @@ def main(args) -> None:
     if args.split:
         # Every labeled review counts in evaluation, including rule violations (they are real mistakes).
         rows = [{"review_id": r.review_id, "review_type": rec["label"]["review_type"],
-                 **{t: rec["label"]["topics"][t] or "none" for t in TOPICS}}
+                 **{t: rec["label"]["topics"][t] or "none" for t in TOPICS}, "short": rec["label"]["short"]}
                 for r in df.itertuples() if (rec := records.get(r.review_id)) and rec["label"]]
         PRED_DIR.mkdir(parents=True, exist_ok=True)
         path = PRED_DIR / f"llm_{args.model}_{args.split}.csv"
-        pd.DataFrame(rows, columns=PRED_COLUMNS).to_csv(path, index=False, encoding="utf-8-sig")
+        pd.DataFrame(rows, columns=[*PRED_COLUMNS, "short"]).to_csv(path, index=False, encoding="utf-8-sig")
     else:
         LABELS_DIR.mkdir(parents=True, exist_ok=True)
         path = LABELS_DIR / args.out
@@ -215,7 +232,8 @@ def main(args) -> None:
                 f.write(json.dumps({"review_id": r.review_id, "place_id": r.place_id, "split": r.split,
                                     "rating": int(r.rating), "property_name": r.property_name, "text": r.text,
                                     "review_type": rec["label"]["review_type"], "topics": rec["label"]["topics"],
-                                    "model": rec["model"]}, ensure_ascii=False) + "\n")
+                                    "short": rec["label"]["short"], "model": rec["model"],
+                                    "prompt_version": rec["prompt_version"]}, ensure_ascii=False) + "\n")
         print(f"{len(ok)} of {len(df)} reviews written (rest: not labeled yet or rules still violated)")
     print(f"-> {path}")
 
