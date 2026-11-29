@@ -53,6 +53,31 @@ CREATE TABLE IF NOT EXISTS ar_floor_plans (
     fetched_at   TEXT,       -- mtime of the cached raw page (prices are snapshots)
     PRIMARY KEY (complex_id, name, fetched_at)
 );
+
+-- Classifier output (src/models/predict.py). One model version at a time: predict.py replaces all rows.
+CREATE TABLE IF NOT EXISTS review_labels (
+    source             TEXT NOT NULL,
+    review_id          TEXT NOT NULL,
+    review_type        TEXT NOT NULL,
+    p_lived_experience REAL,
+    p_prospective      REAL,
+    p_staff_shoutout   REAL,
+    p_generic          REAL,
+    model_version      TEXT NOT NULL,
+    PRIMARY KEY (source, review_id)
+);
+
+CREATE TABLE IF NOT EXISTS review_topics (
+    source        TEXT NOT NULL,
+    review_id     TEXT NOT NULL,
+    topic         TEXT NOT NULL,
+    label         TEXT NOT NULL CHECK (label IN ('none', 'pos', 'neg')),
+    p_none        REAL,
+    p_pos         REAL,
+    p_neg         REAL,
+    model_version TEXT NOT NULL,
+    PRIMARY KEY (source, review_id, topic)
+);
 """
 
 REVIEW_TABLE = """
@@ -109,7 +134,23 @@ SELECT review_id, complex_id, rating, aspect_ratings, title, text, owner_reply,
 FROM reviews WHERE source = 'apartmentratings'
 """
 
-SCHEMA = BASE_SCHEMA + REVIEW_TABLE + ";\n" + ";\n".join((*INDEXES, DATASET_VIEW, AR_REVIEW_VIEW)) + ";\n"
+# For the agent: per property and topic, how lived-experience reviews judge it.
+# Only lived_experience reviews count toward the shares.
+TOPIC_SUMMARY_VIEW = """
+CREATE VIEW IF NOT EXISTS property_topic_summary AS
+SELECT d.canonical_place_id AS place_id, d.property_name, d.postal_code, t.topic, t.model_version,
+       COUNT(*) AS n_lived_reviews,
+       SUM(t.label = 'pos') AS n_pos, SUM(t.label = 'neg') AS n_neg,
+       ROUND(AVG(t.label = 'pos'), 3) AS share_pos,
+       ROUND(AVG(t.label = 'neg'), 3) AS share_neg
+FROM review_topics t
+JOIN review_labels l ON l.source = t.source AND l.review_id = t.review_id
+JOIN review_dataset d ON d.source = t.source AND d.review_id = t.review_id
+WHERE l.review_type = 'lived_experience'
+GROUP BY d.canonical_place_id, t.topic, t.model_version
+"""
+
+SCHEMA = BASE_SCHEMA + REVIEW_TABLE + ";\n" + ";\n".join((*INDEXES, DATASET_VIEW, AR_REVIEW_VIEW, TOPIC_SUMMARY_VIEW)) + ";\n"
 
 
 def _object_type(conn, name):
@@ -187,8 +228,10 @@ def connect() -> sqlite3.Connection:
             conn.execute(statement)
         conn.execute("DROP VIEW IF EXISTS review_dataset")
         conn.execute("DROP VIEW IF EXISTS ar_reviews")
+        conn.execute("DROP VIEW IF EXISTS property_topic_summary")
         conn.execute(DATASET_VIEW)
         conn.execute(AR_REVIEW_VIEW)
+        conn.execute(TOPIC_SUMMARY_VIEW)
         conn.commit()
         return conn
     except BaseException:
