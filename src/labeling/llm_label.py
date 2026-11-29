@@ -40,11 +40,11 @@ PROMPT_VERSION = "p3"  # p3: guideline v1.2 sections 3-6, addenda A/B removed
 # A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
 SHORT_MAX_WORDS = 10
 
-# USD per million tokens: input, output. Cache writes cost 1.25x input, cache reads 0.1x input.
+# USD per million tokens: input, output, cache read. Cache writes (5-minute TTL) cost 1.25x input.
 PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-opus-5-5": (4.00, 20.00),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
 }
 
 SCHEMA = {
@@ -88,10 +88,10 @@ def user_message(r) -> str:
 
 
 def call_cost(model: str, usage: dict) -> float:
-    pin, pout = PRICES[model]
+    pin, pout, pread = PRICES[model]
     return (usage.get("input_tokens", 0) * pin
-            + usage.get("cache_creation_input_tokens", 0) * pin * 1.25
-            + usage.get("cache_read_input_tokens", 0) * pin * 0.1
+            + (usage.get("cache_creation_input_tokens") or 0) * pin * 1.25
+            + (usage.get("cache_read_input_tokens") or 0) * pread
             + usage.get("output_tokens", 0) * pout) / 1e6
 
 
@@ -169,12 +169,17 @@ def run(df: pd.DataFrame, labeler: Labeler, workers: int) -> dict:
     todo = [r for r in df.itertuples() if not (labeler.cache_dir / f"{r.review_id}.json").exists()]
     print(f"{len(df)} reviews, {len(df) - len(todo)} already cached, {len(todo)} to label "
           f"with {labeler.model} (effort {labeler.effort}), max ${labeler.max_cost:.2f}", flush=True)
+    if len(todo) > 1:  # one request first, so the concurrent ones read the cached system prompt
+        labeler.label(todo[0])
+        todo_rest = todo[1:]
+    else:
+        todo_rest = todo
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(labeler.label, r) for r in todo]
+        futures = [pool.submit(labeler.label, r) for r in todo_rest]
         for i, f in enumerate(as_completed(futures), 1):
             f.result()
             if i % 50 == 0 or i == len(futures):
-                print(f"  {i}/{len(todo)}  ${labeler.spent:.3f}  {time.time() - t0:.0f}s", flush=True)
+                print(f"  {i + len(todo) - len(todo_rest)}/{len(todo)}  ${labeler.spent:.3f}  {time.time() - t0:.0f}s", flush=True)
     if labeler.stop.is_set():
         print(f"stopped: --max-cost ${labeler.max_cost:.2f} reached")
     for r in df.itertuples():
