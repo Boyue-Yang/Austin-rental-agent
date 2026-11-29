@@ -157,7 +157,7 @@ class Labeler:
             raise SystemExit(f"no price for {model}; add it to PRICES")
         if client is None and not config.os.getenv("ANTHROPIC_API_KEY"):
             raise SystemExit("ANTHROPIC_API_KEY is not set: add it to .env")
-        self.client = client or anthropic.Anthropic(max_retries=4)
+        self.client = client or anthropic.Anthropic(max_retries=4, timeout=90)  # fail fast on a dead connection; reruns skip cached reviews
         self.model, self.effort, self.max_cost = model, effort, max_cost
         self.system = system_prompt()
         self.spent, self.lock, self.stop = 0.0, threading.Lock(), threading.Event()
