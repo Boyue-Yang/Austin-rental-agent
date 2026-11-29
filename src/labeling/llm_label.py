@@ -6,12 +6,13 @@ Usage:
     python -m src.labeling.llm_label --split dev --model claude-sonnet-5-5 --max-cost 2
     python -m src.labeling.llm_label --input data/processed/labels/train_pool_v1.csv --max-cost 20 --workers 8
 
-- Prompt: sections 3-6 of docs/annotation_guideline.md as a cached system prompt; the user turn carries the
+- Prompt: sections 3-6 of docs/annotation_guideline.md (v1.2) as a cached system prompt; the user turn carries the
   star rating, property name and review text (what the human annotator sees).
 - Output is constrained to a JSON schema (structured outputs), then checked with consistency_errors();
   one retry on a rule violation that tells the model what was wrong, then the violation is logged.
-- Raw responses are cached in data/raw/llm_labels/<model>/<review_id>.json, so reruns are free and
-  only uncached reviews cost money. --max-cost caps the spend of one run (new calls only).
+- Raw responses are cached in data/raw/llm_labels/<model>/<LABEL_SCHEMA_VERSION>-<PROMPT_VERSION>/<review_id>.json,
+  so reruns are free and only uncached reviews cost money. --max-cost caps the spend of one run (new calls only).
+- The model does not return `short`: it is computed here (review has <= SHORT_MAX_WORDS words).
 - Needs ANTHROPIC_API_KEY in .env.
 
 Writes, from everything cached for the requested reviews:
@@ -35,37 +36,9 @@ from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPICS, cons
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
 # Bump when the prompt changes. Responses are cached per model, label schema version and prompt version.
-PROMPT_VERSION = "p2"
+PROMPT_VERSION = "p3"  # p3: guideline v1.2 sections 3-6, addenda A/B removed
 # A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
 SHORT_MAX_WORDS = 10
-
-# Rules decided in the annotation review, not yet merged into docs/annotation_guideline.md (the guideline
-# text above them is still v1.1). Reconcile with the guideline once the annotation review is finished.
-ADDENDUM = f"""\
-## Addendum A (2026-11-28): short reviews; this overrides step 4 of section 3 and its examples
-- A short review that clearly judges a specific topic is NOT `generic`: label it `lived_experience` and label that
-  topic `pos` or `neg`. Examples: "Great area" -> `lived_experience`, `location = pos`;
-  "Maintenance is quick" -> `lived_experience`, `maintenance_repairs = pos`;
-  "Nice place, great area" -> `lived_experience`, `location = pos`.
-- Only a review with no judgment of any specific topic stays `generic` with no topics
-  ("Very good", "Love it!", "Great place to live!", "Worst apartment ever").
-- Steps 1-3 of section 3 still come first: a review only about staff is still `staff_shoutout`, and a
-  review only about touring / applying / signing by someone who has not lived there is still `prospective`.
-
-## Addendum B (2026-11-29): new topic `unit_facilities`; this overrides the topic definitions in section 4
-There are {len(TOPICS)} topics: {", ".join(TOPICS)}.
-- `unit_facilities` (new): whether in-unit equipment works and its quality: appliances, washer/dryer, AC/heat,
-  water / plumbing / hot water / water shutoffs, electricity, internet, cabinets, windows.
-  Something that keeps breaking -> `unit_facilities = neg`. "The washer and dryer are great" -> `pos`.
-- `maintenance_repairs` is now the repair SERVICE only: response, speed, whether it got fixed, reliability of
-  maintenance staff. Label it only when the review says how a repair went (fixed fast -> `pos`; slow or never
-  fixed -> `neg`). Broken equipment itself goes to `unit_facilities`; a review can have both:
-  "AC broke twice and maintenance took a week" -> `unit_facilities = neg`, `maintenance_repairs = neg`;
-  "My dishwasher was fixed the next day" -> `maintenance_repairs = pos`.
-- `unit_building`: fixed traits only: size, layout, light, view, finishes, building age / build quality,
-  whether it matches the advertising, a well-maintained / well-kept condition.
-- Shared facilities (pool, gym, shared laundry rooms, study rooms) stay under `amenities`.
-  Entry doors, locks, key fobs and garage gates stay under `elevators_access`."""
 
 # USD per million tokens: input, output. Cache writes cost 1.25x input, cache reads 0.1x input.
 PRICES = {
@@ -101,7 +74,8 @@ def system_prompt() -> str:
         "The star rating and property name are context only: every label must be supported by the review text.\n"
         "Check the type constraints before answering: `generic` has no topics; `staff_shoutout` has only\n"
         "`staff_management`, and it is `pos` or `neg`.\n\n"
-        "<guideline>\n" + text[start:end].strip() + "\n\n" + ADDENDUM + "\n</guideline>"
+        f"The {len(TOPICS)} topics are: {', '.join(TOPICS)}.\n\n"
+        "<guideline>\n" + text[start:end].strip() + "\n</guideline>"
     )
 
 

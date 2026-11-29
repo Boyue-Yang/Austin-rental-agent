@@ -17,7 +17,7 @@ The label definitions are in [annotation_guideline.md](annotation_guideline.md);
  └─ all 48,090 reviews ── DeBERTa predictions (Step 6) ── database tables for the agent
 ```
 
-Why both: 500 human labels are too few to train 13 topics (some have only ~20 positive examples),
+Why both: 500 human labels are too few to train 14 topics (some have only ~20 positive examples),
 but they are reliable enough to measure quality. The LLM produces many slightly noisier labels to train on.
 DeBERTa learns from those and is then cheap and fast enough to label all current and future reviews.
 
@@ -91,9 +91,9 @@ Write `src/models/train_classifier.py`.
 
 **Model**: one `microsoft/deberta-v3-base` encoder shared by all heads (multi-task), on the [CLS] vector:
 - review type head: Linear(768 → 4), softmax;
-- 13 topic heads: Linear(768 → 3) each, classes `none / pos / neg` (`TOPIC_CLASSES` in the schema), softmax.
+- 14 topic heads: Linear(768 → 3) each, classes `none / pos / neg` (`TOPIC_CLASSES` in the schema), softmax.
 
-**Loss**: cross-entropy of the type head + sum of the 13 topic cross-entropies. Most topics are `none` for most reviews,
+**Loss**: cross-entropy of the type head + sum of the 14 topic cross-entropies. Most topics are `none` for most reviews,
 so use class weights per topic head (e.g. inverse square root of class frequency in the training set).
 
 **Settings to start from** (RTX 4060 8 GB):
