@@ -36,7 +36,7 @@ from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPICS, cons
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
 # Bump when the prompt changes. Responses are cached per model, label schema version and prompt version.
-PROMPT_VERSION = "p4"  # p4: final guideline v1.2 (after the 25-cell dev review), dev ids stripped, clarifications
+PROMPT_VERSION = "p5"  # p5: guideline v1.2 with move-out = leasing + fees, appearance words = unit_building
 # A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
 SHORT_MAX_WORDS = 10
 
@@ -76,7 +76,7 @@ def guideline_rules() -> str:
     """Sections 3-6 of the guideline, without the dev sample_id references (they mean nothing to the model)."""
     text = GUIDELINE.read_text(encoding="utf-8")
     text = text[text.index("## 3. Review type"):text.index("## 7.")].strip()
-    text = re.sub(r" \(G\d{4}\)", "", text)        # "... → `pests_mold` (G0022)."
+    text = re.sub(r" \(G\d{4}(?:, G\d{4})*\)", "", text)  # "... (G0022)." / "... (G0015, G0054, G0056)."
     return re.sub(r", G\d{4}(?=\))", "", text)      # "(... → `pos`, G0062)"
 
 

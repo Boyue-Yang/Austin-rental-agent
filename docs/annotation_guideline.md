@@ -130,9 +130,9 @@ Staff and management attitude, communication, responsiveness, accountability, fr
 
 ### `leasing_process`
 Tours, applications, lease signing, renewals, move-in day logistics, unit not ready on move-in date, guarantor requirements, and the move-out procedure (notice, inspection, how the final payment is handled).
-- Lease enforcement is also here: default / late notices, lease violations, early termination and lease-break terms, eviction. The money side of the same event (the amount owed, late fees) → also `fees_deposit`. A plain billing mistake with no lease action ("charged the same deposit twice", a wrong past-due balance, a refunded deposit wrongly sent to collections) → `fees_deposit` only. Move-out deductions ("kept our deposit for damage") → `fees_deposit` only. But a messy move-out procedure (conflicting final statements, disputes ignored) → `leasing_process` too (G0054). Early termination or denied renewals ("the only solution is to move out and break the contract") → `leasing_process` (G0065).
+- Lease enforcement is also here: default / late notices, lease violations, early termination and lease-break terms, eviction. The money side of the same event (the amount owed, late fees) → also `fees_deposit`. Anything at the move-out stage (deposit return, move-out charges, final statements, collections after moving out) → `leasing_process` **and** `fees_deposit` (G0015, G0054, G0056). A billing mistake during the stay ("charged the same deposit twice" two years in, a wrong past-due balance) → `fees_deposit` only (G0032, G0033). Early termination or denied renewals ("the only solution is to move out and break the contract") → `leasing_process` (G0065).
 - A judged tour ("great tour", "rushed the tour") counts here, and also under `staff_management` when the agent is judged.
-- The steps before moving in and at renewal: is the process smooth? Money problems during the stay (double-charged deposit, billing errors) → `fees_deposit` only. If the problem happened at the signing / renewal step itself ("they never told me about this fee when I signed", "lease terms changed at renewal"), label both.
+- The steps before moving in, at renewal and at move-out: is the process smooth? Money problems during the stay (double-charged deposit, billing errors) → `fees_deposit` only. If the problem happened at the signing / renewal step itself ("they never told me about this fee when I signed", "lease terms changed at renewal"), label both.
 - `pos`: "application process was smooth". `neg`: "move-in date delayed three times", "lease terms changed after signing".
 
 ### `fees_deposit`
@@ -151,7 +151,7 @@ Shared facilities and services: pool, gym, study rooms, rooftop, events, coffee,
 ### `unit_building`
 The fixed traits of the unit and building: size, layout, natural light, views, finishes (counters, floors) and furniture style or quality, structure (roof, ceilings, walls), renovation, age and build quality, overall condition ("well maintained", "in great shape"), whether it matches the advertising.
 - Age alone is a fact: "older apartments, but I was very satisfied" → empty. Age with a judgment: "old and run-down", "Disrepair, musty, and poor quality", "you get what you pay for, barely livable" → `neg` (but a concession like "older, you get what you pay for, but I had no major issues" follows the conclusion → `pos`, G0062); "newly renovated" → `pos`. ("Updated appliances" → `unit_facilities = pos`.)
-- A vague overall judgment ("overall it's a beautiful place to live") is not about the unit: leave empty (G0041).
+- Words about how the place looks ("beautiful", "gorgeous": "the apartment looks beautiful", "overall it's a beautiful place to live") → `pos` (G0028, G0041). Vague words ("nice / great / good place") point at no topic: leave empty.
 - `pos`: "spacious units with great views". `neg`: "cheap construction, falling apart", "nothing like the photos".
 
 ### `location`
@@ -200,7 +200,7 @@ Only downside is parking is a nightmare on weekends."
 - `lived_experience`; `elevators_access = neg`, `fees_deposit = neg`
 
 **E.** "Moved out in May and they kept my entire deposit for 'cleaning'. The unit was spotless."
-- `lived_experience`; `fees_deposit = neg`
+- `lived_experience`; `fees_deposit = neg`, `leasing_process = neg` (move-out stage)
 
 **F.** "Love it here!!!"
 - `generic`; no topics
