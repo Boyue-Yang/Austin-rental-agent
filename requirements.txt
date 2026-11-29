@@ -2,8 +2,15 @@ outscraper
 apify-client
 python-dotenv
 playwright   # then: python -m playwright install (uses installed Google Chrome via channel="chrome")
-# analysis / modeling (install CUDA torch first: pip install torch --index-url https://download.pytorch.org/whl/cu126)
+# analysis / modeling (Windows/CUDA: install torch first with --index-url https://download.pytorch.org/whl/cu126;
+# macOS: plain `pip install torch`, training runs on MPS)
 torch
 bertopic
 sentence-transformers
 openpyxl     # Excel annotation workbooks
+pandas
+scikit-learn # baseline + metrics
+transformers # DeBERTa classifier
+sentencepiece # DeBERTa-v3 tokenizer
+protobuf     # DeBERTa-v3 tokenizer conversion
+anthropic    # LLM labeling (src/labeling/llm_label.py), needs ANTHROPIC_API_KEY in .env

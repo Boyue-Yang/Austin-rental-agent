@@ -73,8 +73,10 @@ def add_reference_sheet(wb: Workbook) -> None:
     ws.append(["topics", "leave empty = not mentioned; pos = praised; neg = complained (both -> neg)"])
     for t in TOPICS:
         ws.append([t, TOPIC_HINTS[t]])
-    ws.append(["rules", "generic -> all topics empty; staff_shoutout -> only staff_management; "
-                        "elevator / door / gate problems -> elevators_access only"])
+    ws.append(["rules", "generic -> all topics empty; staff_shoutout -> only staff_management "
+                        "(staff-only reviews by residents -> lived_experience); short review judging a topic -> "
+                        "lived_experience; both praise and complaint on a topic -> neg; one sentence may count for "
+                        "several topics (garage gate -> elevators_access + parking; thin walls -> noise + unit_building)"])
     ws.append(["checkpoint", f"stop after the first {CHECKPOINT_ROWS} rows (red line) for review"])
     ws.append(["full guideline", "docs/annotation_guideline.md"])
     for c in ws[1]:
