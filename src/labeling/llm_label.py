@@ -31,16 +31,18 @@ import pandas as pd
 
 from src import config
 from src.labeling.common import LABELS_DIR, LLM_RAW_DIR, PRED_COLUMNS, PRED_DIR, gold_frame
-from src.labeling.schema import REVIEW_TYPES, TOPICS, consistency_errors
+from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPICS, consistency_errors
 
 GUIDELINE = config.ROOT / "docs" / "annotation_guideline.md"
-# Bump when the prompt changes: responses are cached per model and prompt version.
-PROMPT_VERSION = "v1-short-addendum"
+# Bump when the prompt changes. Responses are cached per model, label schema version and prompt version.
+PROMPT_VERSION = "p2"
+# A review this short (in words) is flagged `short` in the outputs (computed here, not by the model).
+SHORT_MAX_WORDS = 10
 
-# Rule decided in the annotation review (2026-11-28), not yet merged into docs/annotation_guideline.md.
-# Reconcile with the guideline text when the annotation review is finished.
-ADDENDUM = """\
-## Addendum (2026-11-28): short reviews; this overrides step 4 of section 3 and its examples
+# Rules decided in the annotation review, not yet merged into docs/annotation_guideline.md (the guideline
+# text above them is still v1.1). Reconcile with the guideline once the annotation review is finished.
+ADDENDUM = f"""\
+## Addendum A (2026-11-28): short reviews; this overrides step 4 of section 3 and its examples
 - A short review that clearly judges a specific topic is NOT `generic`: label it `lived_experience` and label that
   topic `pos` or `neg`. Examples: "Great area" -> `lived_experience`, `location = pos`;
   "Maintenance is quick" -> `lived_experience`, `maintenance_repairs = pos`;
@@ -49,8 +51,21 @@ ADDENDUM = """\
   ("Very good", "Love it!", "Great place to live!", "Worst apartment ever").
 - Steps 1-3 of section 3 still come first: a review only about staff is still `staff_shoutout`, and a
   review only about touring / applying / signing by someone who has not lived there is still `prospective`.
-- Set `short` to true when the review is a brief one- or two-judgment review that got a type other than
-  `generic` only because of this addendum (it would have been `generic` before). Otherwise `short` is false."""
+
+## Addendum B (2026-11-29): new topic `unit_facilities`; this overrides the topic definitions in section 4
+There are {len(TOPICS)} topics: {", ".join(TOPICS)}.
+- `unit_facilities` (new): whether in-unit equipment works and its quality: appliances, washer/dryer, AC/heat,
+  water / plumbing / hot water / water shutoffs, electricity, internet, cabinets, windows.
+  Something that keeps breaking -> `unit_facilities = neg`. "The washer and dryer are great" -> `pos`.
+- `maintenance_repairs` is now the repair SERVICE only: response, speed, whether it got fixed, reliability of
+  maintenance staff. Label it only when the review says how a repair went (fixed fast -> `pos`; slow or never
+  fixed -> `neg`). Broken equipment itself goes to `unit_facilities`; a review can have both:
+  "AC broke twice and maintenance took a week" -> `unit_facilities = neg`, `maintenance_repairs = neg`;
+  "My dishwasher was fixed the next day" -> `maintenance_repairs = pos`.
+- `unit_building`: fixed traits only: size, layout, light, view, finishes, building age / build quality,
+  whether it matches the advertising, a well-maintained / well-kept condition.
+- Shared facilities (pool, gym, shared laundry rooms, study rooms) stay under `amenities`.
+  Entry doors, locks, key fobs and garage gates stay under `elevators_access`."""
 
 # USD per million tokens: input, output. Cache writes cost 1.25x input, cache reads 0.1x input.
 PRICES = {
@@ -69,9 +84,8 @@ SCHEMA = {
             "required": list(TOPICS),
             "additionalProperties": False,
         },
-        "short": {"type": "boolean"},
     },
-    "required": ["review_type", "topics", "short"],
+    "required": ["review_type", "topics"],
     "additionalProperties": False,
 }
 
@@ -82,13 +96,17 @@ def system_prompt() -> str:
     return (
         "You label apartment reviews from Google Maps (Austin, Texas) for a housing research project.\n"
         "Apply the annotation guideline below exactly, even where you would personally judge a case differently.\n"
-        "For each review, return the review type and, for every one of the 13 topics, `pos`, `neg` or `none`\n"
+        f"For each review, return the review type and, for every one of the {len(TOPICS)} topics, `pos`, `neg` or `none`\n"
         "(`none` = not mentioned, or mentioned without a judgment; this is the guideline's 'empty').\n"
         "The star rating and property name are context only: every label must be supported by the review text.\n"
         "Check the type constraints before answering: `generic` has no topics; `staff_shoutout` has only\n"
         "`staff_management`, and it is `pos` or `neg`.\n\n"
         "<guideline>\n" + text[start:end].strip() + "\n\n" + ADDENDUM + "\n</guideline>"
     )
+
+
+def is_short(text: str) -> bool:
+    return len(str(text).split()) <= SHORT_MAX_WORDS
 
 
 def user_message(r) -> str:
@@ -106,7 +124,7 @@ def call_cost(model: str, usage: dict) -> float:
 def parse(message) -> dict:
     text = next(b.text for b in message.content if b.type == "text")
     data = json.loads(text)
-    return {"review_type": data["review_type"], "short": bool(data.get("short", False)),
+    return {"review_type": data["review_type"],
             "topics": {t: None if v == "none" else v for t, v in data["topics"].items()}}
 
 
@@ -120,7 +138,7 @@ class Labeler:
         self.model, self.effort, self.max_cost = model, effort, max_cost
         self.system = system_prompt()
         self.spent, self.lock, self.stop = 0.0, threading.Lock(), threading.Event()
-        self.cache_dir = LLM_RAW_DIR / model / PROMPT_VERSION
+        self.cache_dir = LLM_RAW_DIR / model / f"{LABEL_SCHEMA_VERSION}-{PROMPT_VERSION}"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def request(self, messages):
@@ -162,7 +180,7 @@ class Labeler:
                              {"role": "user", "content": "Your answer breaks the guideline's type constraints: "
                               + "; ".join(errors) + ". Re-read the review and answer again."}]
         record = {"review_id": r.review_id, "model": self.model, "effort": self.effort,
-                  "prompt_version": PROMPT_VERSION, "label": result, "errors": errors,
+                  "label_schema_version": LABEL_SCHEMA_VERSION, "prompt_version": PROMPT_VERSION, "label": result, "errors": errors,
                   "cost_usd": round(cost, 6), "attempts": attempts}
         path.write_text(json.dumps(record, ensure_ascii=False, indent=1))
         with self.lock:
@@ -219,7 +237,7 @@ def main(args) -> None:
     if args.split:
         # Every labeled review counts in evaluation, including rule violations (they are real mistakes).
         rows = [{"review_id": r.review_id, "review_type": rec["label"]["review_type"],
-                 **{t: rec["label"]["topics"][t] or "none" for t in TOPICS}, "short": rec["label"]["short"]}
+                 **{t: rec["label"]["topics"][t] or "none" for t in TOPICS}, "short": is_short(r.text)}
                 for r in df.itertuples() if (rec := records.get(r.review_id)) and rec["label"]]
         PRED_DIR.mkdir(parents=True, exist_ok=True)
         path = PRED_DIR / f"llm_{args.model}_{args.split}.csv"
@@ -232,7 +250,8 @@ def main(args) -> None:
                 f.write(json.dumps({"review_id": r.review_id, "place_id": r.place_id, "split": r.split,
                                     "rating": int(r.rating), "property_name": r.property_name, "text": r.text,
                                     "review_type": rec["label"]["review_type"], "topics": rec["label"]["topics"],
-                                    "short": rec["label"]["short"], "model": rec["model"],
+                                    "short": is_short(r.text), "model": rec["model"],
+                                    "label_schema_version": rec["label_schema_version"],
                                     "prompt_version": rec["prompt_version"]}, ensure_ascii=False) + "\n")
         print(f"{len(ok)} of {len(df)} reviews written (rest: not labeled yet or rules still violated)")
     print(f"-> {path}")

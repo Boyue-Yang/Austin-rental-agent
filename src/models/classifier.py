@@ -1,4 +1,4 @@
-"""Multi-task DeBERTa review classifier: one shared encoder, a 4-way review type head and 13 three-way topic heads.
+"""Multi-task DeBERTa review classifier: one shared encoder, a 4-way review type head and one three-way head per topic (14 in schema v1.2).
 
 Also holds the decoding rules (thresholds + type constraints) so training, prediction and evaluation agree.
 """
@@ -11,7 +11,7 @@ import torch
 from torch import nn
 from transformers import AutoModel, AutoTokenizer
 
-from src.labeling.schema import REVIEW_TYPES, TOPIC_CLASSES, TOPICS
+from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPIC_CLASSES, TOPICS
 
 
 def pick_device(name: str = "auto") -> torch.device:
@@ -38,7 +38,7 @@ class ReviewClassifier(nn.Module):
         hidden = self.encoder.config.hidden_size
         self.dropout = nn.Dropout(dropout)
         self.type_head = nn.Linear(hidden, len(REVIEW_TYPES))
-        # 13 independent Linear(hidden -> 3) heads, stored as one matrix.
+        # One independent Linear(hidden -> 3) head per topic, stored as one matrix.
         self.topic_head = nn.Linear(hidden, len(TOPICS) * len(TOPIC_CLASSES))
 
     def forward(self, input_ids, attention_mask):
@@ -59,8 +59,10 @@ class ReviewClassifier(nn.Module):
 def load(model_dir: Path, device: torch.device):
     model_dir = Path(model_dir)
     meta = json.loads((model_dir / "config.json").read_text())
-    if list(meta["topics"]) != list(TOPICS) or list(meta["review_types"]) != list(REVIEW_TYPES):
-        raise SystemExit("model was trained with a different label schema than src/labeling/schema.py")
+    if (list(meta["topics"]) != list(TOPICS) or list(meta["review_types"]) != list(REVIEW_TYPES)
+            or meta.get("label_schema_version") != LABEL_SCHEMA_VERSION):
+        raise SystemExit(f"model was trained with label schema {meta.get('label_schema_version')}, "
+                         f"src/labeling/schema.py is {LABEL_SCHEMA_VERSION}")
     model = ReviewClassifier(str(model_dir / "encoder"))
     heads = torch.load(model_dir / "heads.pt", map_location="cpu")
     model.type_head.load_state_dict(heads["type_head"])
@@ -74,7 +76,7 @@ def load(model_dir: Path, device: torch.device):
 @torch.no_grad()
 def predict_proba(model, tok, texts: list[str], device, max_length: int = 256, batch_size: int = 32,
                   autocast_dtype=None):
-    """-> (type probs [n, 4], topic probs [n, 13, 3]) as numpy arrays."""
+    """-> (type probs [n, 4], topic probs [n, n_topics, 3]) as numpy arrays."""
     model.eval()
     type_p, topic_p = [], []
     for i in range(0, len(texts), batch_size):

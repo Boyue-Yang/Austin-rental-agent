@@ -4,7 +4,7 @@ Usage:
     python -m src.models.train_classifier                                  # data/processed/labels/llm_train_v1.jsonl
     python -m src.models.train_classifier --fake 400 --epochs 1 --out models/smoke   # pipeline test, random labels
 
-Loss: cross-entropy of the type head + sum of the 13 topic cross-entropies, each topic weighted by
+Loss: cross-entropy of the type head + sum of the topic cross-entropies (one per topic in schema.TOPICS), each topic weighted by
 inverse square root class frequency in the training split. Validates on the `val` split (property-level)
 every epoch and keeps the checkpoint with the best mean topic macro F1. Afterwards tunes per-topic
 pos / neg thresholds on `val` where they beat argmax.
@@ -25,7 +25,7 @@ from torch import nn
 from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
 from src.labeling.common import LABELS_DIR, MODELS_DIR, load_jsonl, model_input
-from src.labeling.schema import REVIEW_TYPES, TOPIC_CLASSES, TOPICS
+from src.labeling.schema import LABEL_SCHEMA_VERSION, REVIEW_TYPES, TOPIC_CLASSES, TOPICS
 from src.models.classifier import ReviewClassifier, autocast, decode, decode_topic, pick_device, predict_proba
 from src.models.metrics import score, topic_scores
 
@@ -51,7 +51,7 @@ def encode_labels(df: pd.DataFrame):
 
 
 def class_weights(y_topic: np.ndarray) -> torch.Tensor:
-    """[13, 3]: (n / n_c) ** 0.5, normalized so the average weight per training example is 1."""
+    """[n_topics, 3]: (n / n_c) ** 0.5, normalized so the average weight per training example is 1."""
     w = np.ones((len(TOPICS), len(TOPIC_CLASSES)))
     for j in range(len(TOPICS)):
         counts = np.bincount(y_topic[:, j], minlength=len(TOPIC_CLASSES)).astype(float)
@@ -127,7 +127,7 @@ def main(args) -> None:
 
     best, history, step, t_start = -1.0, [], 0, time.time()
     out_dir = args.out
-    meta = {"encoder": args.encoder, "review_types": REVIEW_TYPES, "topics": TOPICS, "topic_classes": TOPIC_CLASSES,
+    meta = {"encoder": args.encoder, "label_schema_version": LABEL_SCHEMA_VERSION, "review_types": REVIEW_TYPES, "topics": TOPICS, "topic_classes": TOPIC_CLASSES,
             "input_format": "{rating} stars | {property_name} | {text}", "max_length": args.max_length,
             "train_data": "FAKE" if args.fake else str(args.data), "n_train": len(train), "n_val": len(val),
             "args": {k: str(v) for k, v in vars(args).items()}}
