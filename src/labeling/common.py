@@ -29,7 +29,7 @@ def model_input(rating, property_name, text) -> str:
 def load_jsonl(path: Path) -> pd.DataFrame:
     """Labeled jsonl (review_id, place_id, split, rating, property_name, text, review_type, topics{})
     -> flat frame with one column per topic (none / pos / neg)."""
-    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").split("\n") if line.strip()]  # not splitlines(): review text can hold \u2028 etc.
     df = pd.DataFrame(rows)
     for t in TOPICS:
         df[t] = df["topics"].map(lambda d: d.get(t) or "none")
