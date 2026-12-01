@@ -11,6 +11,7 @@ reviews) by `place_id`.
 
 | Column | Meaning | Coverage |
 |---|---|---|
+| `property_id` | Short stable ID (`P001`-`P710`, in `place_id` order) used by the agent tools and the UI | 100% |
 | `place_id` | Google Maps place ID, primary key; joins every other table | 100% |
 | `name`, `address`, `postal_code`, `lat`, `lng`, `website`, `phone` | From Google Maps | 100% |
 | `status`, `is_operational` | Google business status; 708 operational (Grace Woods closed, University Towers closed temporarily) | 100% |

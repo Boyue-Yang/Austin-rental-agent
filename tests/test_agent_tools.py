@@ -1,4 +1,5 @@
 """Business rules of the agent tools, checked against the built database (skipped when it is absent)."""
+import json
 import unittest
 
 from src import config
@@ -33,18 +34,33 @@ class AgentToolsTest(unittest.TestCase):
         r = call_tool("search_properties", {"max_rent": 1200, "bedrooms": ["1b"], "per_bed": "exclude", "limit": 25})
         for x in r["results"]:
             self.assertNotIn("price per bed (student housing)", x.get("flags", []))
-            low = int(x["rents"]["1b"].split("-")[0].lstrip("$"))
+            low = int(x["rent"]["1 bed"].split("-")[0].lstrip("$").replace(",", ""))
             self.assertLessEqual(low, 1200)
         self.assertTrue(any("per bed" in a for a in r["assumptions"]))
 
     def test_commute_filter(self):
         r = call_tool("search_properties", {"commute_mode": "walk", "max_commute_min": 15, "limit": 25})
         self.assertTrue(r["results"])
-        self.assertTrue(all(x["commute_min"] <= 15 for x in r["results"]))
+        self.assertTrue(all(x["minutes_to_ut_tower"]["walk"] <= 15 for x in r["results"]))
 
     def test_get_property_flags_senior(self):
-        pid = call_tool("resolve_property", {"name": "Overture Domain"})["candidates"][0]["place_id"]
-        self.assertTrue(any("SENIOR" in f for f in call_tool("get_property", {"place_id": pid})["flags"]))
+        pid = call_tool("resolve_property", {"name": "Overture Domain"})["candidates"][0]["id"]
+        self.assertTrue(any("SENIOR" in f for f in call_tool("get_property", {"property_id": pid})["flags"]))
+
+    def test_property_accepted_as_short_id_place_id_or_name(self):
+        by_name = call_tool("get_property", {"property_id": "Medina Highlands"})
+        self.assertEqual(by_name["name"], "Medina Highlands")
+        self.assertEqual(call_tool("get_property", {"property_id": by_name["id"].lower()})["name"], "Medina Highlands")
+        self.assertIn("error", call_tool("get_property", {"property_id": "P9999"}))
+
+    def test_compare_properties_table(self):
+        r = call_tool("compare_properties", {"property_ids": ["Revolve", "Fivetwo at Highland", "Medina Highlands"],
+                                             "bedrooms": ["studio", "1b"]})
+        self.assertIn("| Rent", r["table_markdown"])
+        self.assertEqual(r["table_markdown"].splitlines()[0].count("|"), 5)
+        self.assertTrue(any("similar" in d for d in r["key_differences"]))
+        self.assertNotIn("_neg_rate", json.dumps(r))
+        self.assertIn("error", call_tool("compare_properties", {"property_ids": ["Revolve"]}))
 
     def test_review_query_must_be_english(self):
         self.assertIn("error", call_tool("search_reviews", {"query": "噪音"}))

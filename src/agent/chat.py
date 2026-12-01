@@ -11,6 +11,7 @@ Every turn is logged to data/processed/agent_logs/<session>.jsonl (question, too
 import argparse
 import json
 import os
+import re
 import time
 from datetime import datetime
 
@@ -20,6 +21,7 @@ from src.agent.tools import TOOLS, call_tool
 
 LOG_DIR = config.DB_PATH.parent / "agent_logs"
 MAX_RESULT_CHARS = 20000  # a tool result longer than this is cut (the model pays for every token)
+INTERNAL_ID = re.compile(r"\s*[(（]\s*P\d{3}\s*[)）]|(?<![A-Za-z0-9])P\d{3}(?![0-9])\s*")  # short IDs are for tools only
 
 
 class Agent:
@@ -64,7 +66,7 @@ class Agent:
             self.history += resp.output
             calls = [item for item in resp.output if item.type == "function_call"]
             if not calls:
-                answer = resp.output_text
+                answer = INTERNAL_ID.sub("", resp.output_text)
                 break
             for c in calls:
                 t = time.time()

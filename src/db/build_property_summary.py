@@ -196,7 +196,10 @@ def build(conn: sqlite3.Connection) -> pd.DataFrame:
     df["n_lived_reviews"] = df.get("n_lived_reviews", pd.Series(dtype=float)).fillna(0).astype(int)
     df["topic_model_version"] = config.REVIEW_MODEL_VERSION
     df["built_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    order = (["place_id", "name", "address", "postal_code", "lat", "lng", "status", "is_operational", "website", "phone",
+    # short stable ID for the agent and the UI (a small LLM miscopies 27-character place_ids); properties are frozen
+    df = df.sort_values("place_id").reset_index(drop=True)
+    df["property_id"] = [f"P{i + 1:03d}" for i in range(len(df))]
+    order = (["property_id", "place_id", "name", "address", "postal_code", "lat", "lng", "status", "is_operational", "website", "phone",
               "ac_listing_id", "ac_url", "ut_tower_dist_mi",
               "walk_min_tower", "bike_min_tower", "transit_min_tower",
               "walk_min_nearest_campus", "bike_min_nearest_campus", "transit_min_nearest_campus",
@@ -225,6 +228,7 @@ def main() -> None:
         conn.execute("DROP TABLE IF EXISTS property_summary")
         df.to_sql("property_summary", conn, index=False)
         conn.execute("CREATE UNIQUE INDEX idx_property_summary_place ON property_summary(place_id)")
+        conn.execute("CREATE UNIQUE INDEX idx_property_summary_id ON property_summary(property_id)")
     conn.close()
     cov = df.notna().mean().round(3)
     print(f"property_summary: {len(df)} rows x {df.shape[1]} columns")
