@@ -7,7 +7,7 @@ import pandas as pd
 from src.db.schema import connect
 
 # Apartment-locator agencies were picked up by the property search; their reviews are not about a property.
-NON_PROPERTY = re.compile(r"locator|locating", re.I)
+NON_PROPERTY = re.compile(r"locator|locating|apartment hunters", re.I)
 
 
 def clean_text(text: str) -> str:
@@ -36,6 +36,25 @@ def load_google_reviews(zips: list[str] | None = None) -> pd.DataFrame:
     df = df[df["text"].str.len() > 0]
     df["rating"] = df["rating"].astype(int)
     return df.reset_index(drop=True)
+
+
+GENERIC_NAME_WORDS = {
+    "the", "at", "on", "of", "by", "a", "an", "apartments", "apartment", "apts", "apt", "homes", "home",
+    "student", "living", "austin", "tx", "atx", "luxury", "housing", "residences", "community", "leasing",
+    "office", "center", "and", "&",
+}
+
+
+def name_variants(name: str) -> list[str]:
+    """A property's full name and its distinctive core, longest first
+    ("The Castilian" -> "Castilian", "Villas on Rio Apartments" -> "Villas on Rio")."""
+    name = re.split(r"\s+[-|–(]\s*|\s*\(", name or "")[0].strip()
+    words = name.split()
+    while words and words[0].lower() in GENERIC_NAME_WORDS:
+        words.pop(0)
+    while words and words[-1].lower() in GENERIC_NAME_WORDS:
+        words.pop()
+    return [v for v in sorted({name, " ".join(words)}, key=len, reverse=True) if len(v) >= 4]
 
 
 def rating_group(r: int) -> str:

@@ -1,0 +1,65 @@
+"""Business rules of the agent tools, checked against the built database (skipped when it is absent)."""
+import unittest
+
+from src import config
+from src.agent.tools import TOOLS, FUNCTIONS, call_tool
+
+HAS_DB = config.DB_PATH.exists()
+
+
+@unittest.skipUnless(HAS_DB, "database not built")
+class AgentToolsTest(unittest.TestCase):
+    def test_schemas_match_functions(self):
+        self.assertEqual({t["name"] for t in TOOLS}, set(FUNCTIONS))
+        for t in TOOLS:
+            self.assertFalse(t["parameters"]["additionalProperties"])
+
+    def test_resolve_typos_and_partial_names(self):
+        for query, expected in [("castillian", "The Castilian"), ("AMLI Mueller", "AMLI at Mueller"),
+                                ("Stndard at austin", "The Standard at Austin"),
+                                ("fivetwo highlands", "Fivetwo at Highland")]:
+            r = call_tool("resolve_property", {"name": query})
+            self.assertEqual(r["status"], "match", query)
+            self.assertEqual(r["candidates"][0]["name"], expected)
+        self.assertEqual(call_tool("resolve_property", {"name": "Dallas Tower"})["status"], "not_found")
+
+    def test_search_never_returns_senior_or_closed(self):
+        r = call_tool("search_properties", {"limit": 25, "sort_by": "rating"})
+        names = [x["name"] for x in r["results"]]
+        self.assertFalse(any("55+" in n or "Overture" in n for n in names))
+        self.assertGreater(r["matched"], 600)
+
+    def test_per_bed_exclusion_and_rent_ceiling(self):
+        r = call_tool("search_properties", {"max_rent": 1200, "bedrooms": ["1b"], "per_bed": "exclude", "limit": 25})
+        for x in r["results"]:
+            self.assertNotIn("price per bed (student housing)", x.get("flags", []))
+            low = int(x["rents"]["1b"].split("-")[0].lstrip("$"))
+            self.assertLessEqual(low, 1200)
+        self.assertTrue(any("per bed" in a for a in r["assumptions"]))
+
+    def test_commute_filter(self):
+        r = call_tool("search_properties", {"commute_mode": "walk", "max_commute_min": 15, "limit": 25})
+        self.assertTrue(r["results"])
+        self.assertTrue(all(x["commute_min"] <= 15 for x in r["results"]))
+
+    def test_get_property_flags_senior(self):
+        pid = call_tool("resolve_property", {"name": "Overture Domain"})["candidates"][0]["place_id"]
+        self.assertTrue(any("SENIOR" in f for f in call_tool("get_property", {"place_id": pid})["flags"]))
+
+    def test_review_query_must_be_english(self):
+        self.assertIn("error", call_tool("search_reviews", {"query": "噪音"}))
+
+    def test_run_sql_is_read_only_and_restricted(self):
+        self.assertIn("error", call_tool("run_sql", {"sql": "DELETE FROM property_summary"}))
+        self.assertIn("error", call_tool("run_sql", {"sql": "SELECT * FROM reviews"}))
+        self.assertIn("error", call_tool("run_sql", {"sql": "SELECT 1; DROP TABLE x"}))
+        r = call_tool("run_sql", {"sql": "SELECT COUNT(*) FROM property_summary"})
+        self.assertEqual(r["rows"][0][0], 710)
+
+    def test_bad_arguments_come_back_as_errors(self):
+        self.assertIn("error", call_tool("get_property", {"id": "x"}))
+        self.assertIn("error", call_tool("no_such_tool", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

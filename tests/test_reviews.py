@@ -123,6 +123,69 @@ class ReviewsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 save_review(conn, {"source":"google_maps", "review_id":"id", "unexpected":"value"})
 
+    def test_confirmed_links_are_backfilled_once_with_backup(self):
+        with closing(schema.connect()) as conn:
+            conn.execute("INSERT INTO properties(place_id,name,address,postal_code) "
+                         "VALUES ('g1','Google property','1 Main St','78705')")
+            conn.execute("INSERT INTO ar_properties(complex_id,name,address,postal_code,place_id) "
+                         "VALUES ('a1','AR old name','Old address','78703','g1')")
+            conn.execute("INSERT INTO ar_properties(complex_id,name) VALUES ('a2','Unmatched AR')")
+            # Simulate rows stored before confirmed Google IDs were propagated.
+            conn.executemany("INSERT INTO reviews(source,review_id,complex_id,text,posted_at) "
+                             "VALUES ('apartmentratings',?,?,?,?)", [
+                                 ('r1','a1','Recent AR','2023-01-01'),
+                                 ('r2','a1','Old AR','2021-01-01'),
+                                 ('r3','a2','Unmatched AR','2023-01-01'),
+                             ])
+            conn.execute("INSERT INTO properties(place_id,name) VALUES ('g2','Google only')")
+            save_review(conn, {"source":"google_maps", "review_id":"g-only", "place_id":"g2",
+                               "text":"Google only review", "posted_at":"2024-01-01"})
+            conn.commit()
+        with closing(schema.connect()) as conn:
+            self.assertEqual(dict(conn.execute("SELECT review_id,place_id FROM reviews WHERE "
+                                                "source='apartmentratings'")),
+                             {"r1":"g1", "r2":"g1", "r3":None})
+            self.assertEqual(conn.execute("SELECT property_name,property_address,postal_code,place_id,"
+                                          "canonical_place_id FROM review_dataset WHERE review_id='r1'").fetchone(),
+                             ("Google property","1 Main St","78705","g1","g1"))
+            self.assertEqual(conn.execute("SELECT property_name FROM review_dataset WHERE review_id='r3'").fetchone()[0],
+                             "Unmatched AR")
+            self.assertEqual({row[0] for row in conn.execute("SELECT review_id FROM reviews_2022_matched")},
+                             {"r1","g-only"})
+        backups = list((self.root / "backups").glob("*.db"))
+        self.assertEqual(len(backups), 1)
+        with closing(sqlite3.connect(backups[0])) as backup:
+            self.assertEqual(backup.execute("SELECT COUNT(*) FROM reviews WHERE source='apartmentratings' "
+                                            "AND place_id IS NOT NULL").fetchone()[0], 0)
+        with closing(schema.connect()) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reviews_2022_matched").fetchone()[0], 2)
+        self.assertEqual(list((self.root / "backups").glob("*.db")), backups)
+
+    def test_reparsed_ar_review_keeps_confirmed_google_id(self):
+        with closing(schema.connect()) as conn:
+            conn.executemany("INSERT INTO properties(place_id) VALUES (?)", [("g1",), ("g2",)])
+            conn.execute("INSERT INTO ar_properties(complex_id,place_id) VALUES ('a1','g1')")
+            review = {"source":"apartmentratings", "review_id":"r1", "complex_id":"a1", "text":"Original"}
+            save_review(conn, review)
+            self.assertNotIn("place_id", review)
+            save_review(conn, {**review, "place_id":None, "text":"Reparsed"})
+            self.assertEqual(conn.execute("SELECT place_id,text FROM reviews").fetchone(), ("g1","Reparsed"))
+            with self.assertRaises(ValueError):
+                save_review(conn, {**review, "place_id":"g2"})
+            self.assertEqual(conn.execute("SELECT place_id,text FROM reviews").fetchone(), ("g1","Reparsed"))
+
+    def test_conflicting_backfill_rolls_back(self):
+        with closing(schema.connect()) as conn:
+            conn.executemany("INSERT INTO properties(place_id) VALUES (?)", [("g1",), ("g2",)])
+            conn.execute("INSERT INTO ar_properties(complex_id,place_id) VALUES ('a1','g1')")
+            conn.executemany("INSERT INTO reviews(source,review_id,complex_id,place_id) "
+                             "VALUES ('apartmentratings',?,'a1',?)", [("r1",None), ("r2","g2")])
+            conn.commit()
+        with self.assertRaises(RuntimeError):
+            schema.connect()
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(dict(conn.execute("SELECT review_id,place_id FROM reviews")), {"r1":None,"r2":"g2"})
+
     def test_property_refresh_preserves_verified_mapping(self):
         with closing(schema.connect()) as conn:
             conn.execute("INSERT INTO properties(place_id,name) VALUES ('g1','Google property')")

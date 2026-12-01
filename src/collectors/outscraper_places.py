@@ -17,6 +17,7 @@ import re
 from outscraper import ApiClient
 
 from src import config
+from src.analysis.text import NON_PROPERTY
 from src.db.schema import connect
 
 PLACES_DIR = config.RAW_DIR / "places"
@@ -61,6 +62,8 @@ def drop_reason(p: dict) -> str | None:
         return "few_reviews"
     if config.ONLY_WITH_WEBSITE and not p.get("website"):
         return "no_website"
+    if NON_PROPERTY.search(p.get("name") or "") or p.get("place_id") in config.EXCLUDED_PLACE_IDS:
+        return "not_property"  # apartment locators / company leasing offices
     return None
 
 

@@ -28,7 +28,7 @@ import pandas as pd
 import torch
 
 from src import config
-from src.analysis.text import load_google_reviews, rating_group
+from src.analysis.text import load_google_reviews, name_variants, rating_group
 
 OUT_ROOT = config.DB_PATH.parent / "topics"
 EMBED_MODEL = "sentence-transformers/all-mpnet-base-v2"
@@ -72,25 +72,9 @@ def mask_names(sentences: list[str], batch_size: int = 64) -> tuple[list[str], C
     return out, names
 
 
-GENERIC_NAME_WORDS = {
-    "the", "at", "on", "of", "by", "a", "an", "apartments", "apartment", "apts", "apt", "homes", "home",
-    "student", "living", "austin", "tx", "atx", "luxury", "housing", "residences", "community", "leasing",
-    "office", "center", "and", "&",
-}
-
-
 def property_patterns(name: str) -> list[re.Pattern]:
-    """Regexes for a property's own name: the full name and its distinctive core
-    ("The Castilian" -> "Castilian", "Villas on Rio Apartments" -> "Villas on Rio")."""
-    name = re.split(r"\s+[-|–(]\s*|\s*\(", name or "")[0].strip()
-    words = name.split()
-    while words and words[0].lower() in GENERIC_NAME_WORDS:
-        words.pop(0)
-    while words and words[-1].lower() in GENERIC_NAME_WORDS:
-        words.pop()
-    variants = {name, " ".join(words)}
-    return [re.compile(rf"\b(the\s+)?{re.escape(v)}\b", re.I)
-            for v in sorted(variants, key=len, reverse=True) if len(v) >= 4]
+    """Regexes for a property's own name: the full name and its distinctive core."""
+    return [re.compile(rf"\b(the\s+)?{re.escape(v)}\b", re.I) for v in name_variants(name)]
 
 
 def mask_property(text: str, patterns: list[re.Pattern]) -> str:

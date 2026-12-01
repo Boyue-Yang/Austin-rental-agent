@@ -18,16 +18,19 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from src import config
 from src.collectors import apartmentratings as ar
+from src.collectors.apartmentratings_counts import listing_counts
 from src.db.schema import connect
 
-FIELDS = ("complex_id", "name", "address", "city", "state", "postal_code", "lat", "lng", "url", "discovered_zipcodes")
+FIELDS = ("complex_id", "name", "address", "city", "state", "postal_code", "lat", "lng", "url", "listed_review_count", "discovered_zipcodes")
 
 
 def catalog_records(zipcode: str, urls: list[str]) -> list[dict]:
     """Read listing metadata; always take the exact ID from the URL string."""
-    metadata = {}
+    metadata, review_counts = {}, {}
     for path in sorted(ar.ZIP_DIR.glob(f"{zipcode}_p*.json")):
-        result = ar.listing_data(json.loads(path.read_text(encoding="utf-8")))
+        nd = json.loads(path.read_text(encoding="utf-8"))
+        result = ar.listing_data(nd)
+        review_counts.update(listing_counts(nd))
         for row in result.get("complexesShortForm") or []:
             if not isinstance(row, list) or len(row) < 6:
                 continue
@@ -69,7 +72,8 @@ def catalog_records(zipcode: str, urls: list[str]) -> list[dict]:
                 item[coordinate] = value
             else:
                 item[coordinate] = None
-        records.append({"complex_id":cid, **item, "url":ar.SITE + link, "discovered_zipcodes":[zipcode]})
+        records.append({"complex_id":cid, **item, "url":ar.SITE + link,
+                        "listed_review_count":review_counts.get(cid), "discovered_zipcodes":[zipcode]})
     return records
 
 
