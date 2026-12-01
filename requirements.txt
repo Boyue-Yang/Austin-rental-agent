@@ -1,9 +1,21 @@
+# collectors
 outscraper
 apify-client
 python-dotenv
+requests
 playwright   # then: python -m playwright install (uses installed Google Chrome via channel="chrome")
+# data
+pandas
+numpy
+openpyxl     # Excel annotation workbooks
 # analysis / modeling (install CUDA torch first: pip install torch --index-url https://download.pytorch.org/whl/cu126)
 torch
-bertopic
+transformers
 sentence-transformers
-openpyxl     # Excel annotation workbooks
+scikit-learn
+bertopic
+# geo
+osmnx
+networkx
+# agent
+openai
