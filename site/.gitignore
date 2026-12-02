@@ -1,0 +1,7 @@
+# local scratch, never commit
+site_bundle*.tgz
+*.png
+_backup_rc_version/
+web/node_modules/
+web/dist/
+!web/public/icons/*.png
