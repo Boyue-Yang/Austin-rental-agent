@@ -1,0 +1,10 @@
+{
+  "framework": null,
+  "installCommand": "cd site/web && npm ci",
+  "buildCommand": "cd site/web && npx vite build",
+  "outputDirectory": "site/web/dist",
+  "headers": [
+    { "source": "/routes/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }] },
+    { "source": "/data/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=3600" }] }
+  ]
+}
