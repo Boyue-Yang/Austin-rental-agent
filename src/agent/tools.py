@@ -791,7 +791,17 @@ def call_tool(name: str, arguments: dict | str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def property_ids_in(result) -> list[str]:
-    """Property IDs mentioned in a tool result, in order (for the UI map)."""
-    text = json.dumps(result, ensure_ascii=False, default=str)
-    return list(dict.fromkeys(re.findall(r"\bP\d{3}\b", text)))
+def property_ids_in(tool_calls: list[dict]) -> list[str]:
+    """Property IDs a turn is about, in order (for a map): every ID in the results of the property tools, plus the
+    match of resolve_property (its other, merely similar candidates are left out)."""
+    ids = []
+    for c in tool_calls:
+        r = c["result"]
+        if c["tool"] == "resolve_property":
+            ids += [r["candidates"][0]["id"]] if r.get("status") == "match" else []
+        elif c["tool"] != "run_sql":
+            ids += re.findall(r"(?<![A-Za-z0-9])P[0-9]{3}(?![0-9])", json.dumps(r, ensure_ascii=False, default=str))
+        else:
+            cols = [i for i, col in enumerate(r.get("columns", [])) if col == "property_id"]
+            ids += [row[cols[0]] for row in r.get("rows", [])] if cols else []
+    return list(dict.fromkeys(ids))

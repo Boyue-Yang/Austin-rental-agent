@@ -139,10 +139,11 @@ NEARBY_CATEGORIES = {
     "entertainment": ("primary", ["bar", "movie_theater", "night_club"]),
 }
 
-# Agent LLM (src/agent/chat.py): the course key goes through the Portkey gateway (key in .env as OPENAI_API_KEY;
-# OPENAI_BASE_URL in .env overrides the URL). Prices in USD per 1M tokens (input, cached input, output), for the
-# running cost display only; check them on the OpenAI pricing page.
-AGENT_BASE_URL = "https://api.portkey.ai/v1"
-AGENT_MODEL = "@30875-fall26-openai/gpt-5-nano"
+# Agent LLM (src/agent/chat.py): the course key goes through the Portkey gateway. In .env: OPENAI_API_KEY (required);
+# OPENAI_BASE_URL and AGENT_MODEL override the defaults below (e.g. a plain OpenAI key: OPENAI_BASE_URL=
+# https://api.openai.com/v1, AGENT_MODEL=gpt-5-nano). Prices in USD per 1M tokens (input, cached input, output), for
+# the running cost display only; check them on the OpenAI pricing page.
+AGENT_BASE_URL = os.getenv("OPENAI_BASE_URL") or "https://api.portkey.ai/v1"
+AGENT_MODEL = os.getenv("AGENT_MODEL") or "@30875-fall26-openai/gpt-5-nano"
 AGENT_PRICES = {"gpt-5-nano": (0.05, 0.005, 0.40)}
 AGENT_MAX_STEPS = 10

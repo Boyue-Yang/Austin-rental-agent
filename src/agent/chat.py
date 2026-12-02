@@ -3,6 +3,13 @@
     python -m src.agent.chat                       # interactive; 'exit' to quit, 'reset' for a new conversation
     python -m src.agent.chat -q "West Campus 有能养狗的公寓吗?" -v   # one question, print tool calls
 
+From Python (e.g. a web UI):
+    agent = Agent()
+    turn = agent.ask_turn("Compare Revolve and Medina Highlands", on_event=print)
+    turn["answer"], turn["tool_calls"] (name, arguments, result), turn["property_ids"] (P001-P710, for a map)
+on_event receives {"type": "tool_start" | "tool_end", "tool": ..., "arguments": ...} while the turn runs.
+One Agent = one conversation; keep one per user session.
+
 Loop per user turn: send the conversation + tool schemas -> the model either answers (done) or asks for tool calls ->
 run them with src.agent.tools.call_tool -> append the calls and their results -> ask again, at most
 config.AGENT_MAX_STEPS times. The conversation (including tool calls and results) is kept for follow-up questions.
@@ -17,7 +24,7 @@ from datetime import datetime
 
 from src import config
 from src.agent.prompt import SYSTEM_PROMPT
-from src.agent.tools import TOOLS, call_tool
+from src.agent.tools import TOOLS, call_tool, property_ids_in
 
 LOG_DIR = config.DB_PATH.parent / "agent_logs"
 MAX_RESULT_CHARS = 20000  # a tool result longer than this is cut (the model pays for every token)
@@ -27,7 +34,9 @@ INTERNAL_ID = re.compile(r"\s*[(（]\s*P\d{3}\s*[)）]|(?<![A-Za-z0-9])P\d{3}(?!
 class Agent:
     def __init__(self, model: str = config.AGENT_MODEL, verbose: bool = False):
         from openai import OpenAI
-        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), base_url=os.getenv("OPENAI_BASE_URL") or config.AGENT_BASE_URL)
+        if not os.getenv("OPENAI_API_KEY"):
+            raise RuntimeError("OPENAI_API_KEY is not set: put it in .env at the project root")
+        self.client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), base_url=config.AGENT_BASE_URL)
         self.model = model
         self.verbose = verbose
         self.tools = [{"type": "function", "name": t["name"], "description": t["description"],
@@ -51,7 +60,13 @@ class Agent:
         return ((usage.input_tokens - cached) * p_in + cached * p_cached + usage.output_tokens * p_out) / 1e6
 
     def ask(self, question: str) -> str:
+        return self.ask_turn(question)["answer"]
+
+    def ask_turn(self, question: str, on_event=None) -> dict:
+        """Answer one user message; returns the answer plus every tool call with its full result."""
         t0 = time.time()
+        emit = on_event or (lambda event: None)
+        results = []
         self.history.append({"role": "user", "content": question})
         calls_log, tokens = [], {"input": 0, "cached": 0, "output": 0}
         cost = 0.0
@@ -70,7 +85,11 @@ class Agent:
                 break
             for c in calls:
                 t = time.time()
+                emit({"type": "tool_start", "tool": c.name, "arguments": json.loads(c.arguments or "{}")})
                 result = call_tool(c.name, c.arguments)
+                results.append({"tool": c.name, "arguments": json.loads(c.arguments or "{}"), "result": result})
+                emit({"type": "tool_end", "tool": c.name, "error": result.get("error") if isinstance(result, dict)
+                      else None})
                 text = json.dumps(result, ensure_ascii=False, default=str)
                 if len(text) > MAX_RESULT_CHARS:
                     text = text[:MAX_RESULT_CHARS] + ' ... [result cut: ask for fewer rows]'
@@ -92,7 +111,9 @@ class Agent:
         if self.verbose:
             print(f"  [{len(calls_log)} tool calls, {tokens['input']} in ({tokens['cached']} cached) / "
                   f"{tokens['output']} out tokens, ${cost:.4f}, {time.time() - t0:.0f}s]", flush=True)
-        return answer or "(no answer)"
+        return {"answer": answer or "(no answer)", "tool_calls": results,
+                "property_ids": property_ids_in(results),
+                "tokens": tokens, "cost_usd": cost, "seconds": round(time.time() - t0, 1)}
 
 
 def main() -> None:

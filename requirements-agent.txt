@@ -1,0 +1,9 @@
+# Only what the agent (src/agent) and a web UI on top of it need. The full pipeline uses requirements.txt.
+# torch: the CPU build is enough (it only encodes search queries); with an NVIDIA GPU you can install the CUDA build
+# first: pip install torch --index-url https://download.pytorch.org/whl/cu126
+openai
+python-dotenv
+numpy
+pandas
+torch
+sentence-transformers
