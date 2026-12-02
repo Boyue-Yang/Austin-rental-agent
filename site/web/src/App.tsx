@@ -212,6 +212,12 @@ export default function App() {
     const r = residentScore(p)
     return { v: r != null ? r.toFixed(1) + '★' : 'few reviews', c: ratingText(r) }
   }
+  // the list (and the answer's place rows) use the brand blue for 4+; the map keeps its own rating colours
+  const listScore = (p: Place) => {
+    const s = scoreOf(p)
+    const r = residentScore(p)
+    return colorBy === 'rating' && r != null && r >= 4 ? { ...s, c: '#2E6BF6' } : s
+  }
   const routeCoords = place && showRoute && mode !== 'transit' && !ev && view === 'rail' ? routes[place.id]?.[dest]?.[mode] : undefined
   const route = routeCoords ? { coords: routeCoords, key: place!.id + dest + mode } : null
   const pois: Poi[] = place && detail?.nearby && !ev && view === 'rail' ? Object.entries(detail.nearby).flatMap(([cat, v]) =>
@@ -280,7 +286,7 @@ export default function App() {
               <>
                 <TurnLine turns={turns} cur={cur} onPick={showTurn} onNew={startOver} />
                 {chat && <AnswerCard key={cur} chat={chat} onRetry={() => ask(chat.q, cur)}
-                  places={chat.status === 'done' ? listIds.map((id) => byId.get(id)!) : []} scoreOf={scoreOf} onOpen={openPlace} />}
+                  places={chat.status === 'done' ? listIds.map((id) => byId.get(id)!) : []} scoreOf={listScore} onOpen={openPlace} />}
                 {!chat && (
                   <div className="chips">
                     {SUGGEST.map((s) => <button key={s} className="chip" onClick={() => ask(s)}>{s}</button>)}
@@ -292,7 +298,7 @@ export default function App() {
                 {listIds.map((id) => {
                   const p = byId.get(id)!
                   const on = cmp.includes(id)
-                  const s = scoreOf(p)
+                  const s = listScore(p)
                   return (
                     <div key={id} className={'card row' + (on ? ' picked' : '')}>
                       <button className="row-hit" aria-label={p.name} onClick={() => openPlace(id)} />
