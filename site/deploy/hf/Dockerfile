@@ -10,6 +10,8 @@ WORKDIR /home/user/app
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
  && pip install --no-cache-dir openai python-dotenv numpy pandas sentence-transformers huggingface_hub
 
+# WORKDIR is created as root; hand it to the app user so start.py can create data/ and download into it
+RUN mkdir -p /home/user/app/data && chown -R user:user /home/user/app
 USER user
 # bake the query encoder into the image so the first question is not slowed by a model download
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-base-en-v1.5')"

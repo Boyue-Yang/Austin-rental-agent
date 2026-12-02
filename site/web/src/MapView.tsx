@@ -115,7 +115,7 @@ export default function MapView(props: Props) {
     m.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': '#FFFFFF', 'line-width': 8, 'line-opacity': 0.9 } })
     m.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#1F55D6', 'line-width': 4 } })
+      paint: { 'line-color': '#3D5BE0', 'line-width': 4 } })
     m.addSource('places', { type: 'geojson', data: features(places, colorBy, dest, mode, bed) })
     m.addLayer({
       id: 'places', type: 'circle', source: 'places',

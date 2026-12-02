@@ -32,11 +32,11 @@ export const MIN_REVIEWS = 10  // fewer resident reviews than this: no resident 
 export const LOW_SAMPLE = 30
 
 export const ratingColor = (v: number | null | undefined) =>
-  v == null ? null : v >= 4 ? '#1AAFD6' : v < 3 ? '#EF5A4A' : '#F4B740'
+  v == null ? null : v >= 4 ? '#5B7CFF' : v < 3 ? '#EF5A4A' : '#F4B740'
 export const ratingText = (v: number | null | undefined) =>
-  v == null ? '#6B7280' : v >= 4 ? '#0A7EA4' : v < 3 ? '#C2321C' : '#A86A0C'
+  v == null ? '#6B7280' : v >= 4 ? '#3D5BE0' : v < 3 ? '#C2321C' : '#A86A0C'
 export const COST = ['#FCEFD6', '#F7D59A', '#EFB061', '#DB8936', '#A9601F']
-export const COMM = ['#0A6F91', '#1AAFD6', '#86D3EA', '#CBE9F3', '#E4E7EA']
+export const COMM = ['#2C40B3', '#5B7CFF', '#ADBDFF', '#DDE4FF', '#E4E7EA']
 export const costColor = (v: number | null) =>
   v == null ? null : COST[v < 900 ? 0 : v < 1200 ? 1 : v < 1600 ? 2 : v < 2200 ? 3 : 4]
 export const commColor = (v: number | undefined) =>

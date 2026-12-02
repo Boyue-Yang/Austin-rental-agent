@@ -52,7 +52,7 @@ export function CommuteChip({ campus, dest, setDest, mode, setMode, align = 'lef
           {DEST_ORDER.map((k) => (
             <button key={k} className={'dd-item' + (k === dest ? ' on' : '')} onClick={() => { setDest(k); setOpen(false) }}>
               <span className="dd-dot"><Icon d={P.bull} size={11} sw={2.4} color="#fff" /></span>{campus[k].name}
-              {k === dest && <Icon d={P.check} size={15} sw={2.6} color="#1F55D6" />}
+              {k === dest && <Icon d={P.check} size={15} sw={2.6} color="#3D5BE0" />}
             </button>
           ))}
         </div>
@@ -75,7 +75,7 @@ export function BedChip({ bed, setBed, align = 'left' }: Pick<Props, 'bed' | 'se
           <div className="dd-label">Unit size, for rent</div>
           {BEDS.map(([k, t]) => (
             <button key={k} className={'dd-item' + (k === bed ? ' on' : '')} onClick={() => { setBed(k); setOpen(false) }}>
-              {t}{k === bed && <Icon d={P.check} size={15} sw={2.6} color="#1F55D6" />}
+              {t}{k === bed && <Icon d={P.check} size={15} sw={2.6} color="#3D5BE0" />}
             </button>
           ))}
         </div>
@@ -127,7 +127,7 @@ export function DestMenu({ campus, dest, setDest, prefix, align = 'left', plain 
           {DEST_ORDER.map((k) => (
             <button key={k} role="option" aria-selected={k === dest} className={'dd-item' + (k === dest ? ' on' : '')} onClick={() => { setDest(k); setOpen(false) }}>
               <span className="dd-dot"><Icon d={P.bull} size={11} sw={2.4} color="#fff" /></span>{campus[k].name}
-              {k === dest && <Icon d={P.check} size={15} sw={2.6} color="#1F55D6" />}
+              {k === dest && <Icon d={P.check} size={15} sw={2.6} color="#3D5BE0" />}
             </button>
           ))}
         </div>

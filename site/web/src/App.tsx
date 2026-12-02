@@ -216,7 +216,7 @@ export default function App() {
   const listScore = (p: Place) => {
     const s = scoreOf(p)
     const r = residentScore(p)
-    return colorBy === 'rating' && r != null && r >= 4 ? { ...s, c: '#2E6BF6' } : s
+    return colorBy === 'rating' && r != null && r >= 4 ? { ...s, c: '#3D5BE0' } : s
   }
   const routeCoords = place && showRoute && mode !== 'transit' && !ev && view === 'rail' ? routes[place.id]?.[dest]?.[mode] : undefined
   const route = routeCoords ? { coords: routeCoords, key: place!.id + dest + mode } : null
@@ -242,7 +242,7 @@ export default function App() {
   const legend: { title: string; items: { c: string | null; t: string }[] } =
     colorBy === 'rent' ? { title: bed === 'any' ? 'Rent from' : `${BEDS.find((b) => b[0] === bed)![1]} from`, items: [{ c: COST[0], t: '< $900' }, { c: COST[2], t: '$1.2–1.6k' }, { c: COST[4], t: '$2.2k+' }, { c: null, t: 'no price' }] }
       : colorBy === 'commute' ? { title: `${MODES.find((m) => m[0] === mode)![1]} to ${data.campus[dest].name}`, items: [{ c: COMM[0], t: '≤ 5 min' }, { c: COMM[2], t: '≤ 15' }, { c: COMM[4], t: '20+' }, { c: null, t: 'no data' }] }
-        : { title: 'Residents', items: [{ c: '#1AAFD6', t: '4+' }, { c: '#F4B740', t: '3–4' }, { c: '#EF5A4A', t: 'under 3' }, { c: null, t: 'too few reviews' }] }
+        : { title: 'Residents', items: [{ c: '#5B7CFF', t: '4+' }, { c: '#F4B740', t: '3–4' }, { c: '#EF5A4A', t: 'under 3' }, { c: null, t: 'too few reviews' }] }
 
   return (
     <div className="app">
@@ -561,7 +561,7 @@ function PlaceView(props: {
         {rows.map((x, i) => (
           <button key={x.t} className="topic-row" onClick={() => props.onEvidence(x.t, props.tab)}>
             <span className="rank">{i + 1}</span>
-            <span className="grow">{TOPICS[x.t]}<span className="bar"><i style={{ width: Math.min(100, x.v * 200) + '%', background: props.tab === 'neg' ? '#EF5A4A' : '#2E6BF6' }} /></span></span>
+            <span className="grow">{TOPICS[x.t]}<span className="bar"><i style={{ width: Math.min(100, x.v * 200) + '%', background: props.tab === 'neg' ? '#EF5A4A' : '#5B7CFF' }} /></span></span>
             <span className="small muted">{pct(x.v)} · {x.n}</span>
             <Icon d={P.chevron} size={14} color="#9CA3AF" />
           </button>
@@ -661,7 +661,7 @@ function CompareView(props: {
         {rows.map((r) => (
           <div key={r.label} className="grid" style={{ gridTemplateColumns: cols }}>
             <span className="muted small">{r.label}</span>
-            {r.cells.map((c, i) => <span key={i} className={c.win ? 'win' : ''}>{c.v}{c.win && <Icon d={P.check} size={13} sw={2.6} color="#1F55D6" />}</span>)}
+            {r.cells.map((c, i) => <span key={i} className={c.win ? 'win' : ''}>{c.v}{c.win && <Icon d={P.check} size={13} sw={2.6} color="#3D5BE0" />}</span>)}
           </div>
         ))}
       </div>
@@ -682,7 +682,7 @@ function CompareView(props: {
               <span className="small">Complaints</span><span className="bar"><i style={{ width: Math.min(100, neg * 200) + '%', background: '#EF5A4A' }} /></span>
               <span className="small muted">{pct(neg)} · {Math.round(neg * p.lived)}</span></button>
             <button className="tc-bar" onClick={() => props.onEvidence(p.id, ct, 'pos')}>
-              <span className="small">Praise</span><span className="bar"><i style={{ width: Math.min(100, pos * 200) + '%', background: '#2E6BF6' }} /></span>
+              <span className="small">Praise</span><span className="bar"><i style={{ width: Math.min(100, pos * 200) + '%', background: '#5B7CFF' }} /></span>
               <span className="small muted">{pct(pos)} · {Math.round(pos * p.lived)}</span></button>
           </div>
         ))}
@@ -801,7 +801,7 @@ function FullPage({ p, d, campus, mode, onClose, onEvidence }: {
               <h2>{pol === 'neg' ? 'What residents complain about' : 'What residents praise'} <span className="muted small">{p.lived} resident reviews</span></h2>
               {topicRows(pol === 'neg' ? p.neg : p.pos).map((x) => (
                 <button key={x.t} className="topic-row" onClick={() => onEvidence(x.t, pol)}>
-                  <span className="grow">{TOPICS[x.t]}<span className="bar"><i style={{ width: Math.min(100, x.v * 200) + '%', background: pol === 'neg' ? '#EF5A4A' : '#2E6BF6' }} /></span></span>
+                  <span className="grow">{TOPICS[x.t]}<span className="bar"><i style={{ width: Math.min(100, x.v * 200) + '%', background: pol === 'neg' ? '#EF5A4A' : '#5B7CFF' }} /></span></span>
                   <span className="small muted">{pct(x.v)} · {x.n}</span>
                   <Icon d={P.chevron} size={14} color="#9CA3AF" />
                 </button>
