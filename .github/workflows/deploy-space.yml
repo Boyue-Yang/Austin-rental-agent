@@ -1,0 +1,66 @@
+# Redeploys the agent API (Hugging Face Space) whenever the backend code changes on GitHub.
+# The Space is built from two branches: the agent code (src/) from main, which Boyue maintains, and the API server
+# plus Space files (site/server.py, site/deploy/hf/) from website. So a push to either branch gives the same result.
+# Needs one repository secret: HF_TOKEN, a Hugging Face token with write access to the Space.
+# The database is not touched: it stays in the private dataset and the Space downloads it when it starts.
+name: Deploy API to Hugging Face Space
+
+on:
+  push:
+    branches: [main, website]
+    paths:
+      - "src/**"
+      - "site/server.py"
+      - "site/deploy/hf/**"
+      - ".github/workflows/deploy-space.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-space
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SPACE: fangyuanye/austin-rental-insight
+    steps:
+      - name: Agent code (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: agent
+      - name: API server and Space files (website)
+        uses: actions/checkout@v4
+        with:
+          ref: website
+          path: web
+
+      - name: Assemble the Space folder (same layout as site/deploy/make_space.sh)
+        run: |
+          mkdir -p space/site
+          rsync -a --exclude __pycache__ --exclude collectors --exclude labeling --exclude models agent/src space/
+          cp web/site/server.py space/site/
+          cp web/site/deploy/hf/Dockerfile web/site/deploy/hf/start.py web/site/deploy/hf/README.md space/
+          echo "main $(git -C agent rev-parse --short HEAD), website $(git -C web rev-parse --short HEAD)" > space/DEPLOYED_FROM.txt
+          cat space/DEPLOYED_FROM.txt
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Upload to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install --quiet huggingface_hub
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          note = open("space/DEPLOYED_FROM.txt").read().strip()
+          HfApi(token=os.environ["HF_TOKEN"]).upload_folder(
+              folder_path="space", repo_id=os.environ["SPACE"], repo_type="space",
+              delete_patterns=["src/**"],  # files removed from src/ on GitHub are removed from the Space too
+              commit_message=f"Deploy from GitHub ({note})")
+          print("Uploaded. The Space rebuilds now: https://huggingface.co/spaces/" + os.environ["SPACE"])
+          EOF
