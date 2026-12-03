@@ -19,14 +19,20 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime
 
 from src import config
 from src.agent.prompt import SYSTEM_PROMPT
-from src.agent.tools import TOOLS, call_tool, property_ids_in
+from src.agent.tools import TOOLS, call_tool, property_ids_in, spot_property_names
 
 LOG_DIR = config.DB_PATH.parent / "agent_logs"
+NO_TOOL_RECHECK = (
+    "Check before answering: you have not called any tool in this turn, but the user's last message mentions "
+    "properties in the database. resolve_property already returned:\n{lookups}\n"
+    "Follow each result's status and hint (match: use the ID and answer the question with the tools; "
+    "confirm / ambiguous: ask the user). Do not ask the user what a matched name means.")
 MAX_RESULT_CHARS = 20000  # a tool result longer than this is cut (the model pays for every token)
 INTERNAL_ID = re.compile(r"\s*[(（]\s*P\d{3}\s*[)）]|(?<![A-Za-z0-9])P\d{3}(?![0-9])\s*")  # short IDs are for tools only
 
@@ -63,7 +69,16 @@ class Agent:
         return self.ask_turn(question)["answer"]
 
     def ask_turn(self, question: str, on_event=None) -> dict:
-        """Answer one user message; returns the answer plus every tool call with its full result."""
+        """Answer one user message; returns the answer plus every tool call with its full result.
+        If the turn fails (network, API error), the conversation is left as it was before the question."""
+        n = len(self.history)
+        try:
+            return self._turn(question, on_event)
+        except BaseException:
+            del self.history[n:]
+            raise
+
+    def _turn(self, question: str, on_event=None) -> dict:
         t0 = time.time()
         emit = on_event or (lambda event: None)
         results = []
@@ -71,6 +86,7 @@ class Agent:
         calls_log, tokens = [], {"input": 0, "cached": 0, "output": 0}
         cost = 0.0
         answer = None
+        allow_recheck = True
         for step in range(config.AGENT_MAX_STEPS + 1):
             resp = self._create(allow_tools=step < config.AGENT_MAX_STEPS)  # last step: must answer
             u = resp.usage
@@ -78,8 +94,18 @@ class Agent:
             tokens["cached"] += getattr(u.input_tokens_details, "cached_tokens", 0) or 0
             tokens["output"] += u.output_tokens
             cost += self._price(u)
-            self.history += resp.output
             calls = [item for item in resp.output if item.type == "function_call"]
+            spotted = spot_property_names(question) if not calls and not calls_log and allow_recheck and \
+                step < config.AGENT_MAX_STEPS else []
+            if spotted:
+                # answered without looking anything up although code finds property names in the message (e.g. asked
+                # what a misspelled name means): drop that answer and hand over the lookups so they cannot be skipped.
+                # Without names (greetings, other cities, general questions) the direct answer stands.
+                allow_recheck = False
+                self.history.append({"role": "developer", "content": NO_TOOL_RECHECK.format(
+                    lookups=json.dumps(spotted, ensure_ascii=False))})
+                continue
+            self.history += resp.output
             if not calls:
                 answer = INTERNAL_ID.sub("", resp.output_text)
                 break
@@ -122,6 +148,7 @@ def main() -> None:
     ap.add_argument("-v", "--verbose", action="store_true", help="print tool calls, tokens and cost")
     ap.add_argument("--model", default=config.AGENT_MODEL)
     a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to GBK
     agent = Agent(a.model, a.verbose)
     if a.question:
         print(agent.ask(a.question))

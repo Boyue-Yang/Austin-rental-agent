@@ -62,6 +62,16 @@ def _clean(row: dict) -> dict:
     return {k: tidy(v) for k, v in row.items() if v is not None and v != {} and v != []}
 
 
+def _topic_code(topic: str) -> str:
+    """Topic code from a code or a readable label ('In-unit appliances & internet' -> 'unit_facilities')."""
+    key = re.sub(r"[^a-z]", "", (topic or "").lower().split("(")[0].replace("&", "and"))
+    for code, label in TOPIC_LABELS.items():
+        if key in (re.sub(r"[^a-z]", "", code), re.sub(r"[^a-z]", "", label.lower().split("(")[0]),
+                   re.sub(r"[^a-z]", "", label.lower().split("(")[0].replace("&", "and"))):
+            return code
+    return topic
+
+
 def _pct(x) -> str | None:
     return None if x is None else f"{x:.0%}"
 
@@ -95,21 +105,96 @@ def resolve_property(name: str, limit: int = 5) -> dict:
         if q_words and q_words <= c_words:  # every query word appears in the name ("amli mueller")
             s = max(s, 0.85 + 0.1 * len(q_words) / max(len(c_words), 1))
         scored.append((round(s, 3), r))
+    q_tokens = core_q.split()
+    guessed = set()  # matched only as an abbreviation: a guess the user must confirm
+    if len(q_tokens) == 1 and 2 <= len(q_tokens[0]) <= 6 and \
+            not any(q_tokens[0] in _norm(r["name"])[0].split() for _, r in scored):
+        # abbreviation ("ECG" = East Campus Graduate Apartments): only when the word is in no property name,
+        # so brand names that are words of a name ("AMLI") keep their normal match
+        token = q_tokens[0]
+
+        def initials(text: str) -> str:
+            return "".join(w[0] for w in text.split())
+        guessed = {r["property_id"] for s, r in scored
+                   if token in (initials(_norm(r["name"])[1]), initials(_norm(r["name"])[0])) and s < 0.85}
+        scored = [(0.98 if r["property_id"] in guessed else s, r) for s, r in scored]
     scored.sort(key=lambda x: -x[0])
     top = [_clean({"id": r["property_id"], "name": r["name"], "address": r["address"], "match_score": s,
                    "note": ("senior community" if r["is_senior"] else None) or
                            (None if r["is_operational"] else "not operational")})
            for s, r in scored[:limit] if s >= 0.6]
+    interpreted = None
     if not top or top[0]["match_score"] < 0.75:
         status = "not_found"
+    elif top[0]["id"] in guessed:
+        status = "confirm"
+        top = [t for t in top if t["id"] in guessed]  # only the guesses, not loosely similar names
     elif top[0]["match_score"] >= 0.85 and (len(top) == 1 or top[0]["match_score"] - top[1]["match_score"] >= 0.08):
         status = "match"
+        interpreted = _interpreted_as(name, top[0]["name"])
     else:
         status = "ambiguous"
-    return {"status": status, "candidates": top,
-            "hint": {"match": "Use candidates[0].id.", "ambiguous": "Several names are close: ask the user which one, "
-                     "unless the context makes it clear.", "not_found": "Probably not in the database (it covers ~710 "
-                     "apartment communities around UT Austin); candidates, if any, are only loosely similar."}[status]}
+    result = {"status": status, "candidates": top}
+    if interpreted:
+        result["interpreted_as"] = interpreted
+    result["hint"] = (
+        {"match": "Use candidates[0].id." + (f" The user wrote '{name}', which is not spelled like the property name: "
+                                             f"start the answer with one short line saying you took '{name}' to mean "
+                                             f"{top[0]['name'] if top else ''}." if interpreted else ""),
+                     "confirm": f"A guess: '{name}' looks like an abbreviation of '{top[0]['name'] if top else ''}'. "
+                                f"Ask the user to confirm (e.g. 'Did you mean {top[0]['name'] if top else ''}?') and "
+                                "wait for the answer before looking anything up.",
+                     "ambiguous": "Several names are close: ask the user which one, "
+                     "unless the context makes it clear.", "not_found": "Not found under this name. If it looks like an "
+                     "abbreviation or nickname, call resolve_property again with the likely full name; otherwise it is "
+                     "probably not in the database (~710 apartment communities around UT Austin). Candidates, if "
+                     "any, are only loosely similar."}[status])
+    return result
+
+
+COMMON_WORDS = set("""a an and are at be best can cheap close compare do does for from good how i in is it its me my
+near nearby of on or quiet safe should than that the there this to under ut walk was what where which who why with
+would you your hi hello thanks apartment apartments apt rent price prices review reviews campus austin""".split())
+
+
+def spot_property_names(text: str, max_words: int = 4) -> list[dict]:
+    """Property names in free text, found by code (for when the model answered without looking any up): the Latin
+    word runs of the text are cut into 1-4 word pieces, each looked up with resolve_property; confident matches and
+    abbreviation guesses are kept, longest piece first, without overlaps."""
+    found, used = [], set()
+    for segment in re.findall(r"[A-Za-z0-9&'.\- ]+", text or ""):
+        words = WORD.findall(segment.lower())
+        pieces = [(i, n) for n in range(min(max_words, len(words)), 0, -1) for i in range(len(words) - n + 1)]
+        for i, n in pieces:
+            span = set(range(i, i + n))
+            piece = words[i:i + n]
+            if span & used or piece[0] in COMMON_WORDS or piece[-1] in COMMON_WORDS or \
+                    (n == 1 and len(piece[0]) < 3):
+                continue
+            r = resolve_property(" ".join(piece))
+            if (r["status"] == "match" and r["candidates"][0]["match_score"] >= 0.9) or r["status"] == "confirm":
+                used |= span
+                found.append({"written": " ".join(segment.split()) if n == len(words) else " ".join(piece),
+                              "resolve_property": r})
+    return found
+
+
+def _interpreted_as(written: str, name: str) -> dict | None:
+    """{'written', 'property'} when a name matched only by similarity (typo, different spelling), so the answer can
+    state the assumption; None when every word the user wrote is in the name ('castilian', 'fivetwo')."""
+    q_full, q_core = _norm(written)
+    n_full, n_core = _norm(name)
+    words = set(n_full.split()) | set(n_core.split())
+    if set(q_core.split()) <= words or set(q_full.split()) <= words:
+        return None
+    return {"written": written.strip(), "property": name}
+
+
+def _name_refs(args: dict) -> list[str]:
+    """Property references in tool arguments that are names, not short IDs or place_ids."""
+    refs = [args.get("property_id")] + list(args.get("property_ids") or [])
+    return [r for r in refs if isinstance(r, str) and r.strip() and not SHORT_ID.match(r.strip())
+            and not r.strip().startswith("ChIJ")]
 
 
 def _summary(conn, ref: str) -> dict:
@@ -231,7 +316,8 @@ def search_properties(max_rent: float | None = None, bedrooms: list[str] | None 
     if amenities:
         assumptions.append("Amenity filters keep only properties whose apartments.com listing mentions the amenity; "
                            "properties without an amenity list are left out.")
-    for t in avoid_topics or []:
+    avoid_topics = [_topic_code(t) for t in avoid_topics or []]
+    for t in avoid_topics:
         if t in TOPICS:
             where.append(f"s.{t}_neg_rate <= ? AND s.n_lived_reviews >= 5")
             params.append(max_topic_neg_rate)
@@ -410,6 +496,7 @@ def _quotes(conn, place_id, topic, polarity, k, used: set, n_chars: int = 600) -
 def get_review_evidence(property_id: str, topic: str, polarity: str = "neg", since: str | None = None,
                         k: int = 4) -> dict:
     """Recent reviews of one property that the classifier labeled negative / positive about a topic."""
+    topic = _topic_code(topic)
     if topic not in TOPICS:
         return {"error": f"topic must be one of {TOPICS}"}
     if polarity not in ("neg", "pos"):
@@ -721,7 +808,7 @@ TOOLS = [
      "description": "Compare 2-5 properties side by side: returns a ready markdown table (rent, fees, year built, "
                     "commute to UT Tower, amenities, ratings, main complaints), the key differences and one dated "
                     "complaint quote per main complaint. ALWAYS use it when the user compares properties; present "
-                    "the table (translate the row labels to the user's language) and base the conclusion on it.",
+                    "the table and base the conclusion on it.",
      "parameters": _obj({
          "property_ids": {"type": "array", "items": {"type": "string"}, "description": "2-5 property IDs"},
          "bedrooms": {"type": "array", "items": {"type": "string", "enum": BEDROOMS},
@@ -783,8 +870,16 @@ def call_tool(name: str, arguments: dict | str) -> dict:
         args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
         if name not in FUNCTIONS:
             return {"error": f"unknown tool {name}"}
-        args = {ALIASES.get(k, k): v for k, v in args.items()}
-        return FUNCTIONS[name](**args)
+        args = {ALIASES.get(k, k): v for k, v in args.items() if v not in ("", None)}  # "" = not given
+        result = FUNCTIONS[name](**args)
+        if name != "resolve_property" and isinstance(result, dict) and "error" not in result:
+            # a name passed straight to a tool (resolve_property skipped) that matched only by similarity
+            notes = [n for n in (_interpreted_as(ref, r["candidates"][0]["name"])
+                                 for ref in _name_refs(args)
+                                 for r in [resolve_property(ref)] if r["status"] == "match") if n]
+            if notes:
+                result = {"interpreted_as": notes, **result}
+        return result
     except TypeError as e:
         return {"error": f"bad arguments for {name}: {e}"}
     except Exception as e:  # noqa: BLE001 - any failure is reported back to the model

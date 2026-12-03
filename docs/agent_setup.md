@@ -82,7 +82,7 @@ from src.agent.chat import Agent
 agent = Agent()                      # one Agent = one conversation; keep one per user session
 turn = agent.ask_turn("比较一下 Revolve 和 Medina Highlands",
                       on_event=lambda e: print(e))   # called while the turn runs
-turn["answer"]        # markdown text in the user's language
+turn["answer"]        # markdown text, always in English
 turn["property_ids"]  # properties this turn was about, e.g. ['P373', 'P400']: highlight these on the map
 turn["tool_calls"]    # [{"tool", "arguments", "result"}], full tool results (tables, quotes, numbers)
 turn["cost_usd"], turn["seconds"], turn["tokens"]

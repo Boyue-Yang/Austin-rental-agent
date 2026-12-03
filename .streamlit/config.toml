@@ -1,0 +1,7 @@
+[server]
+address = "localhost"   # local only: the page spends the API key
+headless = true
+port = 8501
+
+[browser]
+gatherUsageStats = false

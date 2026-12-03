@@ -24,6 +24,19 @@ class AgentToolsTest(unittest.TestCase):
             self.assertEqual(r["candidates"][0]["name"], expected)
         self.assertEqual(call_tool("resolve_property", {"name": "Dallas Tower"})["status"], "not_found")
 
+    def test_abbreviation_needs_confirmation(self):
+        for query in ("ECG", "ecg apartments"):
+            r = call_tool("resolve_property", {"name": query})
+            self.assertEqual(r["status"], "confirm", query)
+            self.assertEqual(r["candidates"][0]["name"], "East Campus Graduate Apartments")
+        self.assertIn("error", call_tool("get_property", {"property_id": "ECG"}))  # a guess is not used silently
+        self.assertEqual(call_tool("resolve_property", {"name": "AMLI Mueller"})["status"], "match")
+
+    def test_topic_accepts_readable_label(self):
+        r = call_tool("get_review_evidence", {"property_id": "Medina Highlands",
+                                              "topic": "In-unit appliances & internet"})
+        self.assertNotIn("error", r)
+
     def test_search_never_returns_senior_or_closed(self):
         r = call_tool("search_properties", {"limit": 25, "sort_by": "rating"})
         names = [x["name"] for x in r["results"]]
@@ -75,6 +88,16 @@ class AgentToolsTest(unittest.TestCase):
     def test_bad_arguments_come_back_as_errors(self):
         self.assertIn("error", call_tool("get_property", {"id": "x"}))
         self.assertIn("error", call_tool("no_such_tool", {}))
+
+    def test_misspelled_name_states_interpretation(self):
+        r = call_tool("resolve_property", {"name": "Castillian"})
+        self.assertEqual(r["status"], "match")
+        self.assertEqual(r["interpreted_as"]["property"], "The Castilian")
+        for spelled_right in ("castilian", "Fivetwo"):  # same words, or a partial name: nothing to state
+            self.assertNotIn("interpreted_as", call_tool("resolve_property", {"name": spelled_right}))
+        r = call_tool("get_property", {"property_id": "Castillian"})  # a name passed straight to a tool
+        self.assertEqual(r["interpreted_as"][0]["property"], "The Castilian")
+        self.assertNotIn("interpreted_as", call_tool("get_property", {"property_id": "The Castilian"}))
 
 
 if __name__ == "__main__":
