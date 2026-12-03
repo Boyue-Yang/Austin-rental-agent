@@ -46,6 +46,8 @@ export default function App() {
   const [bed, setBed] = useState<Bed>('any')
   const ui = new URLSearchParams(location.search).get('ui') ?? 'top'
   const [draft, setDraft] = useState('')
+  const [hi, setHi] = useState(0)
+  const [sugOpen, setSugOpen] = useState(false)
   const [turns, setTurns] = useState<Chat[]>([])
   const [cur, setCur] = useState(0)
   const chat: Chat | null = turns[cur] ?? null
@@ -136,7 +138,7 @@ export default function App() {
 
   const startOver = () => {
     setTurns([]); setCur(0); fresh.current = true
-    setSel(null); setEv(null); setView('rail'); setFit({ ids: [], key: '' })
+    setSel(null); setEv(null); setView('rail'); setFit({ ids: near.slice(0, 12), key: 'home' + Date.now() })
   }
   const showTurn = (i: number) => {
     setCur(i); setSel(null); setEv(null); setView('rail')
@@ -185,7 +187,6 @@ export default function App() {
             setChat((x) => ({ ...x, status: 'done', answer: e.answer, ids, steps: e.steps || [], seconds: e.seconds }))
             const cmpStep = (e.steps || []).find((s: Step) => s.tool === 'compare_properties')
             if (cmpStep && ids.length >= 2) { setCmp(ids.slice(0, 3)) }
-            if (ids.length === 1) { setSel(ids[0]) }
             if (ids.length) setFit({ ids: ids.slice(0, 10), key: 'ans' + Date.now() })
           }
         }
@@ -193,6 +194,30 @@ export default function App() {
     } catch (err) {
       setChat((x) => ({ ...x, status: 'error', error: (err as Error).message }))
     }
+  }
+
+  // search box: place names open instantly; anything else goes to the assistant
+  const qn = norm(draft).trim()
+  const looksLikeQuestion = /\?|^(is|are|what|which|how|where|why|who|should|can|does|do|compare|find|show|any|tell|best|cheap|quiet)\b/i.test(draft.trim()) || draft.trim().split(/\s+/).length >= 5
+  const qpad = ' ' + qn + ' '
+  const placeHits = qn.length >= 2 && data ? data.places.map((p) => {
+      const n = norm(p.name), s = norm(short(p.name))
+      // the typed text is part of a name ("moon"), or a name is inside a typed question ("is moontower any good")
+      const at = Math.min(...[n, s].map((k) => { const i = k.indexOf(qn); return i < 0 ? Infinity : i }),
+        ...[n, s].filter((k) => k.trim().length >= 5 && qpad.includes(k)).map(() => 50))
+      return [at, p] as [number, Place]
+    }).filter((x) => x[0] < Infinity).sort((x, y) => x[0] - y[0] || (y[1].residentN - x[1].residentN)).slice(0, 5).map((x) => x[1].id) : []
+  const sugs: { kind: 'place' | 'ask'; id?: string }[] = qn.length < 2 ? [] : looksLikeQuestion
+    ? [{ kind: 'ask' }, ...placeHits.slice(0, 3).map((id) => ({ kind: 'place' as const, id }))]
+    : [...placeHits.map((id) => ({ kind: 'place' as const, id })), { kind: 'ask' }]
+  const defHi = 0
+  const hiNow = hi >= 0 && hi < sugs.length ? hi : defHi
+  const showSug = sugOpen && sugs.length > 0
+  function runSug(i: number) {
+    const s = sugs[i >= 0 && i < sugs.length ? i : defHi]
+    if (!draft.trim()) return
+    setSugOpen(false); setHi(-1)
+    if (s?.kind === 'place' && s.id) { setDraft(''); openPlace(s.id) } else ask(draft)
   }
 
   if (loadError) return <div className="fatal">{loadError}</div>
@@ -232,10 +257,12 @@ export default function App() {
     const s = scoreOf(p)
     const r = residentScore(p)
     const gap = r != null && p.google != null && p.google - r >= 0.8
+    // places the answer names carry their name on the map, like the selected one
+    const named = chat?.status === 'done' && chat.ids.includes(id)
     return {
-      id, lat: p.lat, lng: p.lng, label: on ? short(p.name) : '', score: s.v, scoreColor: s.c,
+      id, lat: p.lat, lng: p.lng, label: on || named ? short(p.name) : '', score: s.v, scoreColor: s.c,
       dot: ratingColor(r) ?? '#AEB5BF', google: colorBy === 'rating' && (on || gap) && p.google != null ? 'Google ' + p.google.toFixed(1) : null,
-      googleHot: gap, selected: on,
+      googleHot: gap, selected: on, key: on || named,
     }
   })
 
@@ -247,16 +274,35 @@ export default function App() {
   return (
     <div className="app">
       <MapView basemap={basemap} places={data.places} campus={data.campus} colorBy={colorBy} dest={dest} mode={mode} bed={bed} pills={pills} pois={pois} route={route}
-        fitIds={fit.ids} fitKey={fit.key} leftInset={colW} onPick={openPlace} />
+        fitIds={fit.ids} fitKey={fit.key} fitDest={fit.key.startsWith('sel')} leftInset={colW} onPick={openPlace} />
 
       {/* ---------------- left column */}
       <div className="col" style={{ width: colW }}>
-        <form className="search" onSubmit={(e) => { e.preventDefault(); ask(draft) }}>
+        <form className="search" onSubmit={(e) => { e.preventDefault(); runSug(hi) }}>
           <button type="button" className="home" aria-label="Start over" onClick={startOver}>
             <Icon d={P.home} size={18} sw={2.4} color="#fff" />
           </button>
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={turns.length ? 'Ask a follow-up…' : 'Search or just ask'} aria-label="Ask about Austin apartments" />
-          <button className="send" aria-label="Ask" disabled={!draft.trim() || running}><Icon d={P.send} size={16} sw={2.4} color="#fff" /></button>
+          <input value={draft} onChange={(e) => { setDraft(e.target.value); setSugOpen(true); setHi(-1) }} onFocus={() => setSugOpen(true)} onBlur={() => setTimeout(() => setSugOpen(false), 150)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(sugs.length - 1, (h < 0 ? defHi : h) + 1)) }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(0, (h < 0 ? defHi : h) - 1)) }
+              if (e.key === 'Escape') setSugOpen(false)
+            }}
+            placeholder={turns.length ? 'Find a place, or ask a follow-up' : 'Find a place, or ask a question'} aria-label="Find a place or ask a question" role="combobox" aria-expanded={showSug} />
+          {draft.trim() && <span className="enter-hint">↵ {sugs[hiNow]?.kind === 'place' ? 'Open' : 'Ask AI'}</span>}
+          <button className="send" aria-label={sugs[hiNow]?.kind === 'place' ? 'Open place' : 'Ask AI'} disabled={!draft.trim() || (running && sugs[hiNow]?.kind !== 'place')}><Icon d={P.send} size={16} sw={2.4} color="#fff" /></button>
+          {showSug && (
+            <div className="sug" role="listbox">
+              {sugs.map((s, i) => (
+                <button type="button" key={s.kind + (s.id ?? '')} role="option" aria-selected={i === hiNow} className={'sug-row' + (i === hiNow ? ' on' : '') + (s.kind === 'ask' ? ' ask' : '')}
+                  onMouseDown={(e) => { e.preventDefault(); runSug(i) }} onMouseEnter={() => setHi(i)}>
+                  {s.kind === 'place'
+                    ? <><span className="sug-dot" style={{ background: ratingColor(residentScore(byId.get(s.id!)!)) ?? '#AEB5BF' }} /><span className="sug-main"><b>{short(byId.get(s.id!)!.name)}</b><span>{byId.get(s.id!)!.address.split(',')[0]}</span></span><span className="sug-tag">Place</span></>
+                    : <><span className="sug-ai">AI</span><span className="sug-main"><b>Ask: “{draft.trim()}”</b><span>{running ? 'Wait for the current answer' : 'Reads reviews and listings, about 20 s'}</span></span></>}
+                </button>
+              ))}
+            </div>
+          )}
         </form>
 
         {ui === 'c' && !railCompare && !ev && (
@@ -279,21 +325,21 @@ export default function App() {
                 campus={data.campus} setDest={setDest} setMode={setMode} bed={bed}
                 destPt={data.campus[dest]} hasRoute={!!routes[place.id]?.[dest]?.[mode]} showRoute={showRoute} setShowRoute={setShowRoute}
                 onFull={() => { location.hash = '/p/' + place.id }}
-                backLabel={chat?.status === 'done' ? 'Back to answer' : 'All places'} onBack={() => { setSel(null); if (chat?.status === 'done' && chat.ids.length > 1) setFit({ ids: chat.ids.slice(0, 10), key: 'back' + Date.now() }) }}
+                backLabel={chat?.status === 'done' ? 'Back to answer' : 'All places'} onBack={() => { setSel(null); if (chat?.status === 'done' && chat.ids.length) setFit({ ids: chat.ids.slice(0, 10), key: 'back' + Date.now() }) }}
                 onAsk={() => ask(`Tell me about ${place.name}. What are the pros and cons?`)} agentOn={!!agentOn}
                 onEvidence={(topic, pol) => setEv({ id: place.id, topic, pol, from: 'place' })} />
             ) : (
               <>
                 <TurnLine turns={turns} cur={cur} onPick={showTurn} onNew={startOver} />
                 {chat && <AnswerCard key={cur} chat={chat} onRetry={() => ask(chat.q, cur)}
-                  places={chat.status === 'done' ? listIds.map((id) => byId.get(id)!) : []} scoreOf={listScore} onOpen={openPlace} />}
+                  places={[]} scoreOf={listScore} onOpen={openPlace} />}
                 {!chat && (
                   <div className="chips">
                     {SUGGEST.map((s) => <button key={s} className="chip" onClick={() => ask(s)}>{s}</button>)}
                   </div>
                 )}
                 {agentOn === false && !chat && <div className="note">The assistant is offline here. The map, list and compare still work.</div>}
-                {!(chat?.status === 'done' && chat.ids.length) && <>
+                {<>
                 <div className="list-head"><b>{listTitle}</b><span>{colorBy === 'rating' ? 'by residents' : colorBy === 'rent' ? (bed === 'any' ? 'rent from' : BEDS.find((b) => b[0] === bed)![1].toLowerCase() + ' from') : `${MODES.find((m) => m[0] === mode)![1].toLowerCase()} to ${data.campus[dest].name}`}</span></div>
                 {listIds.map((id) => {
                   const p = byId.get(id)!
@@ -520,10 +566,7 @@ function PlaceView(props: {
           <div className="big" style={{ color: ratingText(r) }}>{r != null ? r.toFixed(1) : '—'}</div>
           <div className="muted">Google {p.google?.toFixed(1) ?? '—'}</div>
         </div>
-        <div className="small">
-          {r != null ? `Average stars from ${p.residentN} reviews written by people who lived here (2022+).` : `Only ${p.residentN} reviews from people who lived here, too few for a score.`}
-          {p.shoutouts >= 5 && ` ${p.shoutouts} more reviews only thank a staff member; they are left out.`}
-        </div>
+        <ScoreSource p={p} scored={r != null} />
         {rec && old && <div className="small muted">Last 12 months {rec.avg_stars}★ ({rec.reviews}) · earlier {old.avg_stars}★ ({old.reviews}), all Google reviews</div>}
       </div>
 
@@ -586,6 +629,28 @@ function PlaceView(props: {
 }
 
 // ============================================================================ evidence
+// one line: which Google reviews the resident score uses; details in an (i) popover
+function ScoreSource({ p, scored }: { p: Place; scored: boolean }) {
+  const [open, setOpen] = useState(false)
+  const total = p.googleN ?? 0
+  if (!scored || total < p.residentN) return <div className="small">{scored ? `Average stars from ${p.residentN} reviews written by people who lived here (2022+).` : `Only ${p.residentN} reviews from people who lived here, too few for a score.`}</div>
+  const other = Math.max(0, total - p.residentN - p.shoutouts)
+  return (
+    <div className="src" onMouseLeave={() => setOpen(false)}>
+      <div className="src-bar" aria-hidden>
+        <i style={{ flex: p.residentN, background: 'var(--brand)' }} />
+        {p.shoutouts > 0 && <i style={{ flex: p.shoutouts, background: '#C9CDD3' }} />}
+        {other > 0 && <i style={{ flex: other, background: '#E9EBEE' }} />}
+      </div>
+      <span className="small muted src-txt"><b>{p.residentN}</b> of {total} reviews count</span>
+      <button className="src-i" aria-label="How the score is made" aria-expanded={open} onMouseEnter={() => setOpen(true)} onClick={() => setOpen(!open)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>
+      </button>
+      {open && <div className="src-pop" role="tooltip"><b>{p.residentN}</b> reviews by people who lived here (2022+) make the score.<span>{p.shoutouts > 0 ? `${p.shoutouts} only thank a staff member` : ''}{p.shoutouts > 0 && other > 0 ? ' and ' : ''}{other > 0 ? `${other} others` : ''} {p.shoutouts + other === 1 ? 'is' : 'are'} left out.</span></div>}
+    </div>
+  )
+}
+
 function EvidenceView({ ev, data, place, onBack }: { ev: { id: string; topic: string; pol: 'neg' | 'pos'; from: string }; data: Evidence | null; place: Place; onBack: () => void }) {
   const rate = (ev.pol === 'neg' ? place.neg : place.pos)[ev.topic]
   return (

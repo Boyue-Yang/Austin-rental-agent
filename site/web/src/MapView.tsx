@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import maplibregl, { Map as MLMap, Marker } from 'maplibre-gl'
-import { Campus, Place, Mode, rentFor, ratingColor, residentScore, costColor, commColor } from './data'
+import { Campus, Place, Mode, rentFor, ratingColor, residentScore, costColor, commColor, distKm } from './data'
 import { P } from './icons'
 
 export type Poi = { lat: number; lng: number; cat: string; name: string; url: string | null; sub: string }
@@ -9,11 +9,13 @@ export type Route = { coords: [number, number][]; key: string } | null
 export type Pill = {
   id: string; lat: number; lng: number; label: string; score: string; scoreColor: string; dot: string
   google: string | null; googleHot: boolean; selected: boolean
+  /** key markers keep full size at every zoom; the rest shrink and hide when zoomed out */
+  key: boolean
 }
 
 type Props = {
   places: Place[]; campus: Campus; colorBy: 'rating' | 'rent' | 'commute'; dest: string; mode: Mode; bed: string
-  basemap: string; pills: Pill[]; pois: Poi[]; route: Route; fitIds: string[]; fitKey: string; leftInset: number; onPick: (id: string) => void
+  basemap: string; pills: Pill[]; pois: Poi[]; route: Route; fitIds: string[]; fitKey: string; fitDest?: boolean; leftInset: number; onPick: (id: string) => void
 }
 
 export const BASEMAPS: { id: string; name: string; url: string; swatch: string[] }[] = [
@@ -59,12 +61,27 @@ function esc(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 }
 
+/** fitBounds without the padding an earlier easeTo left on the map (the two add up, and too much padding makes fitBounds do nothing) */
+function median(xs: number[]) {
+  const s = [...xs].sort((a, b) => a - b), k = s.length >> 1
+  return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2
+}
+
+function fitB(m: MLMap, b: maplibregl.LngLatBounds, o: maplibregl.FitBoundsOptions) {
+  m.setPadding({ top: 0, bottom: 0, left: 0, right: 0 })
+  m.fitBounds(b, o)
+}
+
 export default function MapView(props: Props) {
   const box = useRef<HTMLDivElement>(null)
   const map = useRef<MLMap | null>(null)
   const ready = useRef(false)
   const pillMarkers = useRef<Marker[]>([])
   const poiMarkers = useRef<Marker[]>([])
+  const campusEls = useRef<Record<string, HTMLElement>>({})
+  const routePlace = useRef('')
+  // shown when the route of the open place does not fit in the current view
+  const [routeOff, setRouteOff] = useState(false)
   const latest = useRef(props)
   latest.current = props
 
@@ -86,6 +103,18 @@ export default function MapView(props: Props) {
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     // our layers sit on top of whichever basemap is loaded; a basemap switch drops them, so add them again
     m.on('style.load', () => addOverlays(m))
+    // marker density follows zoom: see .z-* rules in styles.css
+    const zoomClass = () => {
+      const z = m.getZoom(), el = box.current
+      if (!el) return
+      el.classList.toggle('z-far', z < 13.2)
+      el.classList.toggle('z-mid', z >= 13.2 && z < 14.5)
+      el.classList.toggle('z-poi', z >= 14.5)
+      el.style.setProperty('--mk', String(Math.max(0.7, Math.min(1, 0.7 + (z - 13.2) * 0.23))))
+    }
+    m.on('zoom', zoomClass)
+    m.on('moveend', () => checkRoute())
+    zoomClass()
     m.on('load', () => {
       m.on('click', 'places', (e) => {
         const id = e.features?.[0]?.properties?.id
@@ -93,9 +122,10 @@ export default function MapView(props: Props) {
       })
       m.on('mouseenter', 'places', () => (m.getCanvas().style.cursor = 'pointer'))
       m.on('mouseleave', 'places', () => (m.getCanvas().style.cursor = ''))
-      Object.values(latest.current.campus).forEach((c) => {
+      Object.entries(latest.current.campus).forEach(([k, c]) => {
         const el = document.createElement('div')
-        el.className = 'campus'
+        el.className = 'campus' + (k === latest.current.dest ? ' dest' : '')
+        campusEls.current[k] = el
         el.innerHTML = `<span class="campus-dot">${svg(P.bull, 14, '#FFFFFF')}</span><span class="campus-label">${esc(c.name)}</span>`
         new maplibregl.Marker({ element: el, anchor: 'left', offset: [-11, 0] }).setLngLat([c.lng, c.lat]).addTo(m)
       })
@@ -136,13 +166,17 @@ export default function MapView(props: Props) {
     src?.setData(features(props.places, props.colorBy, props.dest, props.mode, props.bed))
   }, [props.places, props.colorBy, props.dest, props.mode, props.bed])
 
+  useEffect(() => {
+    Object.entries(campusEls.current).forEach(([k, el]) => el.classList.toggle('dest', k === props.dest))
+  }, [props.dest])
+
   function drawPills() {
     const m = map.current
     if (!m) return
     pillMarkers.current.forEach((mk) => mk.remove())
     pillMarkers.current = latest.current.pills.map((p) => {
       const el = document.createElement('div')
-      el.className = 'pill-wrap' + (p.selected ? ' sel' : '')
+      el.className = 'pill-wrap' + (p.selected ? ' sel' : '') + (p.key ? ' key' : '')
       el.innerHTML =
         (p.selected ? `<span class="pill-anchor" style="background:${p.dot};box-shadow:0 0 0 7px ${p.dot}38, 0 1px 4px rgba(15,23,42,.25)"></span>` : '') +
         `<button class="pill" aria-label="${esc(p.label || 'place')}">` +
@@ -173,18 +207,44 @@ export default function MapView(props: Props) {
   }
   useEffect(() => { if (ready.current) drawPois() }, [props.pois])
 
+  function routeBounds() {
+    const r = latest.current.route
+    if (!r || r.coords.length < 2) return null
+    const b = new maplibregl.LngLatBounds()
+    r.coords.forEach((c) => b.extend(c))
+    return b
+  }
+  function inView(b: maplibregl.LngLatBounds) {
+    const v = map.current!.getBounds()
+    return v.contains(b.getSouthWest()) && v.contains(b.getNorthEast())
+  }
+  function checkRoute() {
+    const b = map.current && routeBounds()
+    setRouteOff(!!b && !inView(b))
+  }
+  function fitRoute() {
+    const m = map.current, b = routeBounds()
+    if (!m || !b) return
+    const pad = { top: 110, bottom: 110, left: latest.current.leftInset + 70, right: 220 }
+    fitB(m, b, { padding: pad, maxZoom: 16, duration: 700 })
+  }
+
   function setRoute(fit = true) {
     const m = map.current
     if (!m) return
     const src = m.getSource('route') as maplibregl.GeoJSONSource | undefined
     const r = latest.current.route
     src?.setData(routeData(r))
-    if (fit && r && r.coords.length > 1) {
-      const b = new maplibregl.LngLatBounds()
-      r.coords.forEach((c) => b.extend(c))
-      const pad = { top: 110, bottom: 110, left: latest.current.leftInset + 70, right: 220 }
-      m.fitBounds(b, { padding: pad, maxZoom: 16, duration: 700 })
+    const pid = r?.key.match(/^P\d+/)?.[0] ?? ''
+    const samePlace = pid === routePlace.current
+    routePlace.current = pid
+    // a newly opened place keeps the frame chosen when it opened; switching walk/bike or the
+    // destination on the same place refits only when the new route leaves the view
+    if (fit && samePlace && r && r.coords.length > 1) {
+      const b = routeBounds()
+      if (b && !inView(b)) fitRoute()
     }
+    checkRoute()
   }
   useEffect(() => { if (ready.current) setRoute() }, [props.route?.key])
 
@@ -208,14 +268,41 @@ export default function MapView(props: Props) {
     const pts = ids.map((id) => places.find((p) => p.id === id)).filter(Boolean) as Place[]
     if (!pts.length) return
     const pad = { top: 90, bottom: 90, left: leftInset + 60, right: 220 }
-    if (pts.length === 1) {
+    const d = latest.current.campus[latest.current.dest]
+    if (pts.length === 1 && latest.current.fitDest && d && distKm(pts[0], d) <= 1.5) {
+      // opening a place: frame the place and the campus building it is measured to, in one move
+      const b = new maplibregl.LngLatBounds([pts[0].lng, pts[0].lat], [pts[0].lng, pts[0].lat])
+      b.extend([d.lng, d.lat])
+      fitB(m, b, { padding: pad, maxZoom: 16, duration: 700 })
+    } else if (pts.length === 1 && latest.current.fitDest) {
+      // far from campus: show the place's own neighbourhood; the route button frames the whole trip
+      m.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 15, padding: pad, duration: 700 })
+    } else if (pts.length === 1) {
       m.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: Math.max(m.getZoom(), 14.5), padding: pad, duration: 700 })
     } else {
+      // several places: frame the main cluster. A place far from the others (another part of town)
+      // would zoom the map out to the whole city, so it is left out of the frame (it stays on the map),
+      // and the frame never goes wider than zoom 13
+      const mid = { lat: median(pts.map((p) => p.lat)), lng: median(pts.map((p) => p.lng)) }
+      const core = pts.filter((p) => distKm(p, mid) <= 2.5)
       const b = new maplibregl.LngLatBounds()
-      pts.forEach((p) => b.extend([p.lng, p.lat]))
-      m.fitBounds(b, { padding: pad, maxZoom: 15, duration: 700 })
+      if (core.length >= 2) {
+        core.forEach((p) => b.extend([p.lng, p.lat]))
+        m.setPadding({ top: 0, bottom: 0, left: 0, right: 0 })
+        const cam = m.cameraForBounds(b, { padding: pad, maxZoom: 15 })
+        if (!cam) return
+        m.easeTo({ ...cam, zoom: Math.max(13, cam.zoom ?? 13), duration: 700 })
+      } else {
+        // no cluster (e.g. two places across town): show them all, however wide that is
+        pts.forEach((p) => b.extend([p.lng, p.lat]))
+        fitB(m, b, { padding: pad, maxZoom: 15, duration: 700 })
+      }
     }
   }
 
-  return <div ref={box} className="map" />
+  const destName = props.campus[props.dest]?.name ?? 'campus'
+  return <>
+    <div ref={box} className="map" />
+    {routeOff && props.route && <button className="route-btn" onClick={fitRoute}>See route to {destName}</button>}
+  </>
 }

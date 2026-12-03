@@ -7,6 +7,7 @@ Standard library only (plus what the agent already needs). Endpoints:
     GET  /api/health                      {"agent": true/false}  (false = no OPENAI_API_KEY)
     GET  /api/property/P123               facts, rating trend, complaint/praise topics with quotes, nearby places
     GET  /api/evidence?id=P123&topic=noise&polarity=neg&k=6   resident reviews behind one topic share
+    GET  /api/reviews?id=P123&topic=noise&polarity=neg&offset=0&limit=20   all of them, paged (counts match the shares)
     POST /api/compare {"ids": [...]}      compare_properties (table, key differences, complaint quotes)
     POST /api/ask {"question": "..."}     one agent turn; streams NDJSON lines:
                                           {"type":"tool_start","tool":..,"arguments":..} ... then
@@ -46,6 +47,41 @@ ASK_LIMIT_DAY = int(os.getenv("ASK_LIMIT_DAY", "500"))
 ASK_LOG: dict = {}  # visitor -> [timestamps]
 ASK_DAY = {"day": "", "n": 0}
 NEARBY = ["cafe", "restaurant", "chinese_restaurant", "grocery", "entertainment"]
+
+
+TOPIC_CODES = {"maintenance_repairs", "unit_facilities", "elevators_access", "pests_mold", "noise", "cleanliness",
+               "safety_security", "parking", "staff_management", "leasing_process", "fees_deposit", "amenities",
+               "unit_building", "location"}
+
+
+def topic_reviews(pid: str, topic: str, polarity: str, offset: int = 0, limit: int = 20) -> dict:
+    """Every lived-experience review labeled `polarity` on `topic` for one property, the same set the topic shares
+    in property_summary count (property_topic_summary: lived_experience, REVIEW_MODEL_VERSION, all sources and dates).
+    Complaints lowest stars first, praise highest first, then newest. Text is returned exactly as written."""
+    import sqlite3
+    if topic not in TOPIC_CODES or polarity not in ("neg", "pos"):
+        return {"error": "unknown topic or polarity"}
+    conn = sqlite3.connect(f"file:{config.DB_PATH}?mode=ro", uri=True)
+    try:
+        row = conn.execute("SELECT place_id FROM property_summary WHERE property_id = ?", (pid,)).fetchone()
+        if not row:
+            return {"error": "unknown property"}
+        m = config.REVIEW_MODEL_VERSION
+        where = ("FROM reviews r JOIN review_topics t ON t.source = r.source AND t.review_id = r.review_id "
+                 "AND t.model_version = ? JOIN review_labels l ON l.source = r.source AND l.review_id = r.review_id "
+                 "AND l.model_version = ? WHERE (r.place_id = ? OR (r.place_id IS NULL AND r.complex_id IN "
+                 "(SELECT complex_id FROM ar_properties WHERE place_id = ?))) AND t.topic = ? AND t.label = ? "
+                 "AND l.review_type = 'lived_experience'")
+        args = (m, m, row[0], row[0], topic, polarity)
+        total = conn.execute("SELECT COUNT(*) " + where, args).fetchone()[0]
+        order = "r.rating ASC" if polarity == "neg" else "r.rating DESC"
+        rows = conn.execute(f"SELECT r.rating, r.posted_at, r.text, r.source {where} "
+                            f"ORDER BY {order}, r.posted_at DESC LIMIT ? OFFSET ?", args + (limit, offset)).fetchall()
+        return {"total": total, "offset": offset, "reviews": [
+            {"stars": int(a) if a is not None else None, "date": (b or "")[:7], "quote": c, "source": d}
+            for a, b, c, d in rows]}
+    finally:
+        conn.close()
 
 
 def nearby_places(pid: str, per_cat: int = 6) -> dict:
@@ -163,6 +199,12 @@ class Handler(SimpleHTTPRequestHandler):
                 pid = url.path.rsplit("/", 1)[-1]
                 data = property_detail(pid)
                 return self.send_json(404 if "error" in data else 200, data)
+            if url.path == "/api/reviews":
+                q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                off = max(0, int(q.get("offset", 0) or 0))
+                lim = max(1, min(int(q.get("limit", 20) or 20), 50))
+                data = topic_reviews(q.get("id", ""), q.get("topic", ""), q.get("polarity", "neg"), off, lim)
+                return self.send_json(400 if "error" in data else 200, data)
             if url.path == "/api/evidence":
                 q = {k: v[0] for k, v in parse_qs(url.query).items()}
                 k = max(1, min(int(q.get("k", 6)), 10))
