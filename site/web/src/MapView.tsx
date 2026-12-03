@@ -131,6 +131,7 @@ export default function MapView(props: Props) {
       })
       addOverlays(m)
       ready.current = true
+      window.dispatchEvent(new Event('map-ready'))
       drawPills(); drawPois(); setRoute()
       const { fitIds } = latest.current
       if (fitIds.length) fitTo(fitIds)
@@ -173,6 +174,7 @@ export default function MapView(props: Props) {
   function drawPills() {
     const m = map.current
     if (!m) return
+    pillSig.current = JSON.stringify(latest.current.pills)
     pillMarkers.current.forEach((mk) => mk.remove())
     pillMarkers.current = latest.current.pills.map((p) => {
       const el = document.createElement('div')
@@ -190,7 +192,14 @@ export default function MapView(props: Props) {
     })
   }
 
-  useEffect(() => { if (ready.current) drawPills() }, [props.pills])
+  // App rebuilds the pills array on every render (each keystroke, each streamed answer line); only redraw the
+  // markers when what they show actually changed, otherwise every render tore down and rebuilt them all
+  const pillSig = useRef('')
+  useEffect(() => {
+    const sig = JSON.stringify(props.pills)
+    if (!ready.current || sig === pillSig.current) return
+    drawPills()
+  }, [props.pills])
 
   function drawPois() {
     const m = map.current

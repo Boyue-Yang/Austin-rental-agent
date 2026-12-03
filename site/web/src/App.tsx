@@ -12,6 +12,13 @@ import {
 type Step = { tool: string; arguments: Record<string, unknown>; result?: unknown }
 type Chat = { q: string; status: 'running' | 'done' | 'error'; live: string[]; answer?: string; ids: string[]; steps: Step[]; error?: string; seconds?: number }
 type Quote = { date: string; stars: number; quote: string }
+function hideSplash() {
+  const el = document.getElementById('splash')
+  if (!el || el.classList.contains('gone')) return
+  el.classList.add('gone')
+  window.setTimeout(() => el.remove(), 400)
+}
+
 type Detail = {
   id: string; error?: string
   facts: { address?: string; flags?: string[]; prices?: { rent?: Record<string, string>; note?: string }; fees?: Record<string, unknown> }
@@ -38,6 +45,7 @@ export default function App() {
   const [data, setData] = useState<Data | null>(null)
   const [loadError, setLoadError] = useState('')
   const [agentOn, setAgentOn] = useState<boolean | null>(null)
+  const [waking, setWaking] = useState(false)
   const [basemap, setBasemapState] = useState(() => { try { return localStorage.getItem('ri_basemap') || 'light' } catch { return 'light' } })
   const setBasemap = (v: string) => { setBasemapState(v); try { localStorage.setItem('ri_basemap', v) } catch { /* private mode */ } }
   const [colorBy, setColorBy] = useState<'rating' | 'rent' | 'commute'>('rating')
@@ -78,8 +86,20 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    fetch('/data/places.json').then((r) => r.json()).then(setData).catch(() => setLoadError('Could not load the apartment data.'))
-    api('/api/health').then((r) => r.json()).then((h) => setAgentOn(!!h.agent)).catch(() => setAgentOn(false))
+    fetch('/data/places.json').then((r) => r.json()).then(setData).catch(() => { setLoadError('Could not load the apartment data.'); hideSplash() })
+    // the assistant runs on a free server that sleeps when idle; keep asking for up to ~3 minutes while it wakes
+    let tries = 0, stop = false, timer = 0
+    const check = () => api('/api/health').then((r) => r.json()).then((h) => setAgentOn(!!h.agent)).catch(() => {
+      if (stop) return
+      if (++tries >= 18) return setAgentOn(false)
+      setWaking(true)
+      timer = window.setTimeout(check, 10000)
+    })
+    check()
+    // the start screen stays until the map has drawn (or 8 s, so a slow map never blocks the page)
+    window.addEventListener('map-ready', hideSplash)
+    const t = window.setTimeout(hideSplash, 8000)
+    return () => { stop = true; clearTimeout(timer); clearTimeout(t); window.removeEventListener('map-ready', hideSplash) }
   }, [])
 
   const byId = useMemo(() => new Map((data?.places ?? []).map((p) => [p.id, p])), [data])
@@ -91,25 +111,35 @@ export default function App() {
   }, [data])
 
   const listIds = chat?.status === 'done' && chat.ids.length ? chat.ids.filter((id) => byId.has(id)) : near
+  // warm the details of the first places in the list (two at a time) so opening one is usually instant
+  useEffect(() => {
+    const ids = listIds.slice(0, 6).filter((id) => !asked.current.has(id))
+    if (!ids.length) return
+    let stop = false
+    const t = setTimeout(async () => {
+      for (let i = 0; i < ids.length && !stop; i += 2) await Promise.all(ids.slice(i, i + 2).map(loadDetail))
+    }, 1200)
+    return () => { stop = true; clearTimeout(t) }
+  }, [listIds.slice(0, 6).join()])
   const listTitle = chat?.status === 'done' && chat.ids.length ? `${listIds.length} places in this answer` : 'Places near UT'
 
   // --- loading a place's detail and evidence
-  useEffect(() => {
-    if (!sel || details[sel]) return
-    api(`/api/property/${sel}`).then((r) => r.json()).then((d) => setDetails((x) => ({ ...x, [sel]: d })))
-      .catch(() => setDetails((x) => ({ ...x, [sel]: { id: sel, error: 'offline', facts: {}, trend: [], nearby: {} } })))
-  }, [sel])
+  // one request per place, shared by clicks, hovers and the prefetch below (details live on the slower backend)
+  const asked = useRef(new Set<string>())
+  const loadDetail = (id: string) => {
+    if (asked.current.has(id)) return Promise.resolve()
+    asked.current.add(id)
+    return api(`/api/property/${id}`).then((r) => r.json()).then((d) => setDetails((x) => ({ ...x, [id]: d })))
+      .catch(() => { asked.current.delete(id); setDetails((x) => ({ ...x, [id]: { id, error: 'offline', facts: {}, trend: [], nearby: {} } })) })
+  }
+  useEffect(() => { if (sel) { if (details[sel]?.error) asked.current.delete(sel); loadDetail(sel) } }, [sel])
   useEffect(() => {
     const id = sel ?? full
     if (!id || id in routes) return
     fetch(`/routes/${id}.json`).then((r) => (r.ok ? r.json() : null)).then((d) => setRoutes((x) => ({ ...x, [id]: d })))
       .catch(() => setRoutes((x) => ({ ...x, [id]: null })))
   }, [sel, full])
-  useEffect(() => {
-    if (!full || details[full]) return
-    api(`/api/property/${full}`).then((r) => r.json()).then((d) => setDetails((x) => ({ ...x, [full]: d })))
-      .catch(() => setDetails((x) => ({ ...x, [full]: { id: full, error: 'offline', facts: {}, trend: [], nearby: {} } })))
-  }, [full])
+  useEffect(() => { if (full) { if (details[full]?.error) asked.current.delete(full); loadDetail(full) } }, [full])
   useEffect(() => {
     if (!ev) return
     setEvData(null)
@@ -221,7 +251,7 @@ export default function App() {
   }
 
   if (loadError) return <div className="fatal">{loadError}</div>
-  if (!data) return <div className="fatal">Loading Austin apartments…</div>
+  if (!data) return null // the start screen in index.html covers this
 
   // --- derived view data
   const place = sel ? byId.get(sel) : undefined
@@ -338,6 +368,7 @@ export default function App() {
                     {SUGGEST.map((s) => <button key={s} className="chip" onClick={() => ask(s)}>{s}</button>)}
                   </div>
                 )}
+                {agentOn === null && waking && !chat && <div className="note">Starting the assistant. After a quiet spell this can take about a minute. The map, list and compare work already.</div>}
                 {agentOn === false && !chat && <div className="note">The assistant is offline here. The map, list and compare still work.</div>}
                 {<>
                 <div className="list-head"><b>{listTitle}</b><span>{colorBy === 'rating' ? 'by residents' : colorBy === 'rent' ? (bed === 'any' ? 'rent from' : BEDS.find((b) => b[0] === bed)![1].toLowerCase() + ' from') : `${MODES.find((m) => m[0] === mode)![1].toLowerCase()} to ${data.campus[dest].name}`}</span></div>
@@ -347,7 +378,7 @@ export default function App() {
                   const s = listScore(p)
                   return (
                     <div key={id} className={'card row' + (on ? ' picked' : '')}>
-                      <button className="row-hit" aria-label={p.name} onClick={() => openPlace(id)} />
+                      <button className="row-hit" aria-label={p.name} onClick={() => openPlace(id)} onMouseEnter={() => loadDetail(id)} onFocus={() => loadDetail(id)} />
                       {(pick || on) && (
                         <button className="tick" aria-label={on ? 'Remove from compare' : 'Add to compare'} aria-pressed={on} onClick={() => toggleCmp(id)}>
                           <span className={on ? 'on' : ''}>{on && <Icon d={P.check} size={13} sw={3} />}</span>
