@@ -120,7 +120,7 @@ const MIN_YEAR = 3 // a year needs this many reviews to be a point on a line
 
 function ScoreCard({ p, r }: { p: Place; r: number | null }) {
   const [tip, setTip] = useState(false)
-  const [yTip, setYTip] = useState(false)
+  const [hl, setHl] = useState<{ k: 'res' | 'all'; x: number; y: number } | null>(null) // line under the pointer
   const total = p.lived + p.shoutouts
   // two lines by year: residents only (the same reviews as the score above) and every Google review,
   // so the gap made by staff thank-yous and tour reviews shows
@@ -152,18 +152,23 @@ function ScoreCard({ p, r }: { p: Place; r: number | null }) {
       )}
       {yrs.length >= 2 && (
         <>
-          <div className="fp-sub fp-sub-row">Stars by year
-            <button className="fp-info" aria-label="About this chart" onMouseEnter={() => setYTip(true)} onMouseLeave={() => setYTip(false)} onClick={() => setYTip((x) => !x)}>i</button>
-            {yTip && <div className="fp-tip">A year with fewer than {MIN_YEAR} reviews is left off that line. Hover a point for the count.</div>}
-          </div>
+          <div className="fp-sub">Stars by year</div>
           <div className="fp-leg">
-            <span><i className="res" />People who lived here{r != null && <span className="muted"> (the score)</span>}</span>
-            <span><i className="all" />All Google reviews <span className="muted">(incl. staff thank-yous, tours)</span></span>
+            <span><i className="res" />People who lived here</span>
+            <span><i className="all" />All Google reviews</span>
           </div>
+          <div className="fp-chart" onMouseLeave={() => setHl(null)}>
           <svg viewBox={`0 0 ${W} ${H}`} className="fp-trend" role="img" aria-label="Stars by year: residents only and all Google reviews">
             {[1, 3, 5].map((v) => <line key={v} x1="12" x2={W - 12} y1={py(v)} y2={py(v)} stroke="#F0F1F3" />)}
-            <polyline fill="none" stroke="#B4BAC3" strokeWidth="2" strokeDasharray="4 3" strokeLinejoin="round" points={line(all)} />
-            <polyline fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinejoin="round" points={line(res)} />
+            <polyline fill="none" stroke="#B4BAC3" strokeWidth={hl?.k === 'all' ? 3 : 2} strokeDasharray="4 3" strokeLinejoin="round" points={line(all)} />
+            <polyline fill="none" stroke="var(--brand)" strokeWidth={hl?.k === 'res' ? 3 : 2} strokeLinejoin="round" points={line(res)} />
+            {/* wide invisible copies of the lines catch the pointer and show what each line counts */}
+            {(['all', 'res'] as const).map((k) => (
+              <polyline key={k} fill="none" stroke="transparent" strokeWidth="10" strokeLinejoin="round" pointerEvents="stroke" style={{ cursor: 'help' }}
+                points={line(k === 'res' ? res : all)}
+                onMouseMove={(e) => { const b = e.currentTarget.ownerSVGElement!.getBoundingClientRect(); setHl({ k, x: e.clientX - b.left, y: e.clientY - b.top }) }}
+                onClick={(e) => { const b = e.currentTarget.ownerSVGElement!.getBoundingClientRect(); setHl(hl?.k === k ? null : { k, x: e.clientX - b.left, y: e.clientY - b.top }) }} />
+            ))}
             {yrs.map((y, i) => {
               const a = all.get(y), b = res.get(y)
               // the higher value is labelled above its point, the lower one below, so the two never collide
@@ -179,6 +184,15 @@ function ScoreCard({ p, r }: { p: Place; r: number | null }) {
               )
             })}
           </svg>
+          {hl && (
+            <div className="fp-tip" style={{ left: Math.max(0, hl.x - 120), top: hl.y + 14 }}>
+              {hl.k === 'res'
+                ? <>People who lived here{r != null ? ': the same reviews as the score above.' : ' (fewer than 10, so no score yet).'}</>
+                : <>All Google reviews, including staff thank-yous and tour reviews.</>}
+              <br /><span>A year with fewer than {MIN_YEAR} reviews is left off the line. Hover a point for the count.</span>
+            </div>
+          )}
+          </div>
         </>
       )}
     </section>

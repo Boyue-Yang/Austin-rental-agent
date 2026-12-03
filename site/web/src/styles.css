@@ -392,8 +392,8 @@ button:disabled { cursor: default; opacity: .5; }
 .fp-tip { position: absolute; right: 0; top: 26px; z-index: 5; width: 270px; background: #111827; color: #fff; font-size: 12.5px; line-height: 1.5; border-radius: 12px; padding: 10px 12px; box-shadow: 0 8px 24px rgba(15,23,42,.25); }
 .fp-tip span { color: #CBD2DC; }
 .fp-sub { font-size: 13px; color: var(--muted); margin-top: 6px; }
-.fp-sub-row { display: flex; align-items: center; gap: 8px; position: relative; }
-.fp-sub-row .fp-tip { left: 0; right: auto; top: 24px; }
+.fp-chart { position: relative; }
+.fp-chart .fp-tip { right: auto; width: 240px; pointer-events: none; }
 .fp-prow { display: grid; grid-template-columns: 112px 1fr 30px 76px; gap: 10px; align-items: center; font-size: 13px; }
 .fp-prow .small { text-align: right; }
 .fp-tbar { display: block; height: 6px; border-radius: 3px; background: #EEF0F2; overflow: hidden; }
