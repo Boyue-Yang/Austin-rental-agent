@@ -13,6 +13,7 @@ export type FullDetail = {
 }
 type Pol = 'neg' | 'pos'
 type TopicReviews = { total: number; reviews: Quote[]; partial: boolean } | { error: string }
+const PAGE = 40 // reviews drawn at a time in the drawer
 
 const MIN_TOPIC = 3 // topics mentioned by fewer resident reviews are left out
 const STOP = new Set(('the and for that this with was were are but not have has had they them their there here you your our from just very really all ' +
@@ -26,12 +27,12 @@ const STOP = new Set(('the and for that this with was were are but not have has 
 const words = (t: string) => new Set((t.toLowerCase().match(/[a-z][a-z']{3,}/g) ?? []).filter((w) => !STOP.has(w)))
 
 // words that several of these reviews share (at least 2 reviews, at most 3 words)
-function keywords(qs: Quote[], topic: string) {
+function keywords(qs: Quote[], topic: string, top = 3) {
   const tname = (TOPICS[topic] ?? '').toLowerCase()
   const df = new Map<string, number>()
   qs.forEach((q) => words(q.quote).forEach((w) => df.set(w, (df.get(w) ?? 0) + 1)))
   return [...df.entries()].filter(([w, n]) => n >= 2 && !tname.includes(w)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 3).map(([w, n]) => ({ w, n }))
+    .slice(0, top).map(([w, n]) => ({ w, n }))
 }
 
 const longDate = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? new Date(d.slice(0, 10) + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : d)
@@ -54,10 +55,16 @@ function useTopicReviews(id: string) {
     const k = pol + ':' + topic
     if (cache[k]) return
     setCache((c) => ({ ...c, [k]: { total: 0, reviews: [], partial: true } }))
-    // newest 10 from /api/evidence for now; /api/reviews (all of them) once the backend is updated
-    api(`/api/evidence?id=${id}&topic=${topic}&polarity=${pol}&k=10`).then((r) => r.json()).then((d) => {
-      if (d.error) throw new Error(d.error)
-      setCache((c) => ({ ...c, [k]: { total: d.reviews_with_this_label ?? (d.reviews ?? []).length, reviews: d.reviews ?? [], partial: true } }))
+    // every resident review on this topic (same set the share counts), newest first
+    const page = (off: number, acc: Quote[]): Promise<{ total: number; reviews: Quote[] }> =>
+      api(`/api/reviews?id=${id}&topic=${topic}&polarity=${pol}&offset=${off}&limit=50`).then((r) => r.json()).then((d) => {
+        if (d.error) throw new Error(d.error)
+        const all = acc.concat(d.reviews ?? [])
+        return (d.reviews ?? []).length > 0 && all.length < d.total ? page(all.length, all) : { total: d.total, reviews: all }
+      })
+    page(0, []).then((d) => {
+      const reviews = d.reviews.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+      setCache((c) => ({ ...c, [k]: { total: d.total, reviews, partial: false } }))
     }).catch(() => setCache((c) => ({ ...c, [k]: { error: 'The review server is not reachable right now.' } })))
   }
   return { cache, load }
@@ -276,10 +283,14 @@ function Drawer({ p, topic, pol, word, data, onClose }: { p: Place; topic: strin
   const [w, setW] = useState<string | undefined>(word)
   const [sort, setSort] = useState<'new' | 'stars'>('new')
   const list = data && 'reviews' in data ? data.reviews : []
-  const kws = useMemo(() => keywords(list, topic), [list, topic])
-  const shown = list.filter((q) => !w || new RegExp(`\\b${w}\\b`, 'i').test(q.quote))
+  const kws = useMemo(() => keywords(list, topic, 5), [list, topic])
+  const [limit, setLimit] = useState(PAGE)
+  useEffect(() => setLimit(PAGE), [w, sort])
+  const matched = list.filter((q) => !w || new RegExp(`\\b${w}\\b`, 'i').test(q.quote))
     .slice().sort((a, b) => sort === 'new' ? (b.date || '').localeCompare(a.date || '')
-      : pol === 'neg' ? (a.stars ?? 9) - (b.stars ?? 9) : (b.stars ?? 0) - (a.stars ?? 0))
+      : pol === 'neg' ? (a.stars ?? 9) - (b.stars ?? 9) || (b.date || '').localeCompare(a.date || '')
+        : (b.stars ?? 0) - (a.stars ?? 0) || (b.date || '').localeCompare(a.date || ''))
+  const shown = matched.slice(0, limit)
   const total = data && 'total' in data ? data.total : null
   return (
     <>
@@ -288,7 +299,7 @@ function Drawer({ p, topic, pol, word, data, onClose }: { p: Place; topic: strin
         <div className="fp-dhead">
           <div className="grow">
             <div className="fp-dtitle">{TOPICS[topic]} · {pol === 'neg' ? 'complaints' : 'praise'}</div>
-            <div className="muted small">{total != null ? `${total} of ${p.lived} resident reviews` : ''}{list.length && total != null && list.length < total ? ` · showing the ${list.length} newest` : ''}</div>
+            <div className="muted small">{total != null ? `${total} of ${p.lived} resident reviews` : ''}{w ? ` · ${matched.length} mention “${w}”` : ''}</div>
           </div>
           <button className="fp-x" aria-label="Close" onClick={onClose}><Icon d={P.x} size={16} /></button>
         </div>
@@ -302,7 +313,7 @@ function Drawer({ p, topic, pol, word, data, onClose }: { p: Place; topic: strin
           <button className={'fp-kw' + (sort === 'stars' ? ' on' : '')} onClick={() => setSort('stars')}>{pol === 'neg' ? 'Lowest stars' : 'Highest stars'}</button>
         </div>
         <div className="fp-dlist">
-          {!data && <div className="small muted">Loading…</div>}
+          {(!data || ('reviews' in data && data.partial)) && <div className="small muted">Loading…</div>}
           {data && 'error' in data && <div className="small muted">{data.error}</div>}
           {shown.map((q, i) => (
             <figure key={i} className="fp-quote">
@@ -310,6 +321,9 @@ function Drawer({ p, topic, pol, word, data, onClose }: { p: Place; topic: strin
               <blockquote>“<Marked text={q.quote} word={w} />”</blockquote>
             </figure>
           ))}
+          {matched.length > shown.length && (
+            <button className="fp-all" onClick={() => setLimit((n) => n + PAGE)}>Show more ({matched.length - shown.length} left)</button>
+          )}
           <div className="fp-note">Reviewers' own words. Topic from a review classifier, which can be wrong.</div>
         </div>
       </aside>
