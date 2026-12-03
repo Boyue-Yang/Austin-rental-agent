@@ -120,6 +120,7 @@ const MIN_YEAR = 3 // a year needs this many reviews to be a point on a line
 
 function ScoreCard({ p, r }: { p: Place; r: number | null }) {
   const [tip, setTip] = useState(false)
+  const [yTip, setYTip] = useState(false)
   const total = p.lived + p.shoutouts
   // two lines by year: residents only (the same reviews as the score above) and every Google review,
   // so the gap made by staff thank-yous and tour reviews shows
@@ -151,7 +152,10 @@ function ScoreCard({ p, r }: { p: Place; r: number | null }) {
       )}
       {yrs.length >= 2 && (
         <>
-          <div className="fp-sub">Stars by year</div>
+          <div className="fp-sub fp-sub-row">Stars by year
+            <button className="fp-info" aria-label="About this chart" onMouseEnter={() => setYTip(true)} onMouseLeave={() => setYTip(false)} onClick={() => setYTip((x) => !x)}>i</button>
+            {yTip && <div className="fp-tip">A year with fewer than {MIN_YEAR} reviews is left off that line. Hover a point for the count.</div>}
+          </div>
           <div className="fp-leg">
             <span><i className="res" />People who lived here{r != null && <span className="muted"> (the score)</span>}</span>
             <span><i className="all" />All Google reviews <span className="muted">(incl. staff thank-yous, tours)</span></span>
@@ -175,7 +179,6 @@ function ScoreCard({ p, r }: { p: Place; r: number | null }) {
               )
             })}
           </svg>
-          <div className="fp-note">A year with fewer than {MIN_YEAR} reviews is left off that line. Hover a point for the count.</div>
         </>
       )}
     </section>
