@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { FullPage, FullDetail } from './FullPage'
 import MapView, { Pill, Poi, BASEMAPS } from './MapView'
 import { Icon, P, CAT } from './icons'
 import { Bed, BEDS, CommuteChip, BedChip, ContextPanel, DestMenu, MODE_INFO, BasemapMenu } from './Controls'
 import {
   Data, Place, Mode, TOPICS, DEST_ORDER, MIN_REVIEWS, LOW_SAMPLE, ratingColor, ratingText, residentScore, short,
-  api, money, pct, distKm, BED_LABEL, COST, COMM, gmapsDir, DEST_ORDER as DESTS, rentFor,
+  api, money, pct, distKm, BED_LABEL, COST, COMM, gmapsDir, rentFor,
 } from './data'
 
 type Step = { tool: string; arguments: Record<string, unknown>; result?: unknown }
@@ -86,7 +87,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    fetch('/data/places.json').then((r) => r.json()).then(setData).catch(() => { setLoadError('Could not load the apartment data.'); hideSplash() })
+    fetch('/data/places.json', { cache: 'no-cache' }).then((r) => r.json()).then(setData).catch(() => { setLoadError('Could not load the apartment data.'); hideSplash() })
     // the assistant runs on a free server that sleeps when idle; keep asking for up to ~3 minutes while it wakes
     let tries = 0, stop = false, timer = 0
     const check = () => api('/api/health').then((r) => r.json()).then((h) => setAgentOn(!!h.agent)).catch(() => {
@@ -458,9 +459,8 @@ export default function App() {
         </div>
       )}
       {full && byId.get(full) && (
-        <FullPage p={byId.get(full)!} d={details[full]} campus={data.campus} mode={mode}
-          onClose={() => { history.replaceState(null, '', location.pathname + location.search); setFull(null) }}
-          onEvidence={(topic, pol) => { const id = full; history.replaceState(null, '', location.pathname); setFull(null); setSel(id); setEv({ id, topic, pol, from: 'place' }) }} />
+        <FullPage p={byId.get(full)!} d={details[full] as FullDetail | undefined} places={data.places} campus={data.campus} priceDate={data.priceDate} reviewsNewest={data.reviewsNewest} mode={mode}
+          onClose={() => { history.replaceState(null, '', location.pathname + location.search); setFull(null) }} />
       )}
     </div>
   )
@@ -823,103 +823,3 @@ function RentCard({ p, d }: { p: Place; d?: Detail }) {
 }
 
 // ============================================================================ full page
-function FullPage({ p, d, campus, mode, onClose, onEvidence }: {
-  p: Place; d?: Detail; campus: Data['campus']; mode: Mode; onClose: () => void; onEvidence: (topic: string, pol: 'neg' | 'pos') => void
-}) {
-  const r = residentScore(p)
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
-  }, [])
-  const topicRows = (rates: Record<string, number>) => Object.entries(rates).map(([t, v]) => ({ t, v, n: Math.round(v * p.lived) }))
-    .filter((x) => x.n >= 1).sort((a, b) => b.v - a.v)
-  const yesNo = (v: number | null) => (v === 1 ? 'Yes' : v === 0 ? 'Not listed' : 'No data')
-  return (
-    <div className="full" role="dialog" aria-label={p.name}>
-      <div className="full-in">
-        <button className="back" onClick={onClose}><Icon d={P.back} size={14} sw={2.4} />Back to map</button>
-        <div className="full-head">
-          <div className="grow"><h1>{p.name}</h1><div className="muted">{p.address}{p.mgmt ? ` · managed by ${p.mgmt}` : ''}{p.year ? ` · built ${p.year}` : ''}</div></div>
-          <div className="full-score">
-            <div className="big" style={{ color: ratingText(r) }}>{r != null ? r.toFixed(1) : '—'}</div>
-            <div className="small muted">{r != null ? `residents, ${p.residentN} reviews` : 'too few resident reviews'}<br />Google {p.google?.toFixed(1) ?? '—'} ({p.googleN ?? 0})</div>
-          </div>
-        </div>
-        {p.website && <div className="links"><a href={p.website} target="_blank" rel="noreferrer">Official website<Icon d={P.out} size={13} sw={2.2} /></a></div>}
-        {d?.facts?.flags && d.facts.flags.length > 0 && <div className="flags">{d.facts.flags.map((f) => <span key={f} className="tag warn">{f}</span>)}</div>}
-
-        <div className="full-grid">
-          <section className="card">
-            <h2>Rent {p.perBed ? <span className="muted small">per bed</span> : null}</h2>
-            {Object.keys(p.rent).length === 0 && <div className="small muted">No price listed.</div>}
-            <table className="tbl"><tbody>
-              {Object.entries(BED_LABEL).filter(([b]) => p.rent[b] != null).map(([b, label]) => (
-                <tr key={b}><td>{label}</td><td>from {money(p.rent[b])}</td><td className="muted small">{d?.facts?.prices?.rent?.[label] ?? ''}</td></tr>
-              ))}
-            </tbody></table>
-            <div className="small muted">
-              {p.fees ? `Required monthly fees ${money(p.fees)}. ` : p.fees === 0 ? 'No required monthly fees listed. ' : 'Fees not listed. '}
-              {p.utilities ? 'Some utilities billed on top. ' : ''}{p.parking ? `Parking from ${money(p.parking)}/mo.` : ''}
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Getting to campus</h2>
-            <table className="tbl"><thead><tr><th /><th>Walk</th><th>Bike</th><th>Bus</th></tr></thead><tbody>
-              {DESTS.map((k) => (
-                <tr key={k}><td>{campus[k].name}</td>
-                  {(['walk', 'bike', 'transit'] as Mode[]).map((m) => <td key={m} className={m === mode ? 'hl' : ''}>{p.commute?.[k]?.[m] ?? '—'}<span className="muted small"> min</span></td>)}</tr>
-              ))}
-            </tbody></table>
-            <div className="small muted">Walk and bike from the street network, bus from Google (weekday 8:30 am).</div>
-          </section>
-
-          <section className="card">
-            <h2>Building</h2>
-            <table className="tbl"><tbody>
-              <tr><td>In-unit washer/dryer</td><td>{yesNo(p.wd)}</td></tr>
-              <tr><td>Gym</td><td>{yesNo(p.gym)}</td></tr>
-              <tr><td>Pool</td><td>{yesNo(p.pool)}</td></tr>
-              <tr><td>Pets</td><td>{yesNo(p.pets)}</td></tr>
-            </tbody></table>
-          </section>
-
-          <section className="card">
-            <h2>Rating over time</h2>
-            {!d && <div className="small muted">Loading…</div>}
-            {d?.trend?.map((t) => <div key={t.period} className="small">{t.period}: {t.avg_stars}★ from {t.reviews} reviews</div>)}
-            {p.shoutouts >= 5 && <div className="small muted">{p.shoutouts} Google reviews only thank a staff member. The resident score leaves them out.</div>}
-          </section>
-
-          {(['neg', 'pos'] as const).map((pol) => (
-            <section key={pol} className="card">
-              <h2>{pol === 'neg' ? 'What residents complain about' : 'What residents praise'} <span className="muted small">{p.lived} resident reviews</span></h2>
-              {topicRows(pol === 'neg' ? p.neg : p.pos).map((x) => (
-                <button key={x.t} className="topic-row" onClick={() => onEvidence(x.t, pol)}>
-                  <span className="grow">{TOPICS[x.t]}<span className="bar"><i style={{ width: Math.min(100, x.v * 200) + '%', background: pol === 'neg' ? '#EF5A4A' : '#5B7CFF' }} /></span></span>
-                  <span className="small muted">{pct(x.v)} · {x.n}</span>
-                  <Icon d={P.chevron} size={14} color="#9CA3AF" />
-                </button>
-              ))}
-            </section>
-          ))}
-
-          <section className="card wide">
-            <h2>Nearby, within 2 km</h2>
-            {!d && <div className="small muted">Loading…</div>}
-            <div className="near-grid">
-              {d?.nearby && Object.entries(d.nearby).map(([cat, v]) => (
-                <div key={cat}>
-                  <div className="near-cat"><img className="near-img sm" src={`/icons/${cat}-soft.webp`} alt="" />{CAT[cat]?.label} <span className="muted small">{v.total}</span></div>
-                  {v.places.map((x, i) => <div key={i} className="small">{x.maps_uri ? <a href={x.maps_uri} target="_blank" rel="noreferrer">{x.name}</a> : x.name} <span className="muted">{Math.round(x.distance_m)} m{x.rating ? ' · ' + x.rating + '★' : ''}</span></div>)}
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-        <div className="note">Prices checked {'2026-11-27'}. Review topics come from a classifier and can be wrong; tap a topic to read the reviews.</div>
-      </div>
-    </div>
-  )
-}

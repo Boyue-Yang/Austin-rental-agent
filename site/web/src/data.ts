@@ -10,9 +10,10 @@ export type Place = {
   wd: number | null; gym: number | null; pool: number | null; pets: number | null
   year: number | null; mgmt: string | null; website: string | null; acUrl: string | null; placeId: string
   commute: Commute; neg: Record<string, number>; pos: Record<string, number>
+  years?: [number, number, number][] // resident stars by year: [year, average, reviews]
 }
 export type Campus = Record<string, { name: string; lat: number; lng: number }>
-export type Data = { campus: Campus; priceDate: string; places: Place[] }
+export type Data = { campus: Campus; priceDate: string; reviewsNewest?: string; places: Place[] }
 
 export const TOPICS: Record<string, string> = {
   maintenance_repairs: 'Maintenance', unit_facilities: 'AC & appliances', elevators_access: 'Elevators & access',
