@@ -38,9 +38,12 @@ def check_packages() -> bool:
 
 def check_env() -> None:
     from src import config
-    report(".env OPENAI_API_KEY", bool(os.getenv("OPENAI_API_KEY")), "set" if os.getenv("OPENAI_API_KEY") else "missing",
-           f"create {config.ROOT / '.env'} with a line OPENAI_API_KEY=<your key>")
-    print(f"       base URL {config.AGENT_BASE_URL}, model {config.AGENT_MODEL}")
+    keys = {k: bool(os.getenv(k)) for k in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY")}
+    report(".env LLM key", any(keys.values()), ", ".join(f"{k} {'set' if v else 'missing'}" for k, v in keys.items()),
+           f"create {config.ROOT / '.env'} with a line OPENAI_API_KEY=<course key> and/or DEEPSEEK_API_KEY=<key>")
+    print(f"       first LLM: {config.AGENT_BACKEND}; fallback {'on' if config.AGENT_FALLBACK else 'off'}")
+    print(f"       openai: {config.AGENT_BASE_URL}, {config.AGENT_MODEL}; deepseek: {config.DEEPSEEK_BASE_URL}, "
+          f"{config.DEEPSEEK_MODEL}")
 
 
 def check_database() -> bool:
@@ -98,16 +101,19 @@ def check_tools(with_search: bool) -> None:
 
 
 def check_llm() -> None:
-    from openai import OpenAI
-    from src import config
-    try:
-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), base_url=config.AGENT_BASE_URL)
-        r = client.responses.create(model=config.AGENT_MODEL, input="Reply with the single word OK.",
-                                    reasoning={"effort": "minimal"}, max_output_tokens=200, store=False)
-        report("LLM call", bool(r.output_text), repr(r.output_text.strip()[:40]))
-    except Exception as e:  # noqa: BLE001
-        report("LLM call", False, f"{type(e).__name__}: {str(e)[:300]}",
-               "401 = wrong key; 404 / model errors = wrong AGENT_MODEL or OPENAI_BASE_URL for this key")
+    """One tiny call per configured LLM, with the real system prompt and tools (well under $0.001 each)."""
+    from src.agent.chat import BACKENDS
+    for name, (cls, key) in BACKENDS.items():
+        if not os.getenv(key):
+            continue
+        try:
+            b = cls()
+            s = b.step([{"role": "user", "content": "Reply with the single word OK."}], allow_tools=False)
+            report(f"LLM call {name} ({b.model})", bool(s.text), repr((s.text or "").strip()[:40]))
+        except Exception as e:  # noqa: BLE001
+            report(f"LLM call {name}", False, f"{type(e).__name__}: {str(e)[:300]}",
+                   "401 = wrong key; 404 / model errors = wrong model name or base URL; 429 = rate or spend limit "
+                   "(the agent then falls back to the other LLM if it has a key)")
 
 
 def main() -> None:
@@ -122,7 +128,7 @@ def main() -> None:
     index_ok = check_index()
     if db_ok:
         check_tools(with_search=index_ok)
-    if not a.no_llm and os.getenv("OPENAI_API_KEY"):
+    if not a.no_llm:
         check_llm()
     if a.ask and not FAILED:
         from src.agent.chat import Agent

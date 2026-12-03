@@ -56,6 +56,25 @@ OPENAI_BASE_URL=...
 
 A question costs about $0.001–0.002.
 
+Backup LLM: DeepSeek, with your own key from platform.deepseek.com. Add it to `.env`:
+
+```
+DEEPSEEK_API_KEY=<your DeepSeek key>
+# optional:
+DEEPSEEK_MODEL=deepseek-v4-pro      # default; deepseek-flash is about 4x cheaper
+AGENT_BACKEND=deepseek              # use DeepSeek first instead of the course key
+AGENT_FALLBACK=0                    # do not switch LLMs automatically
+```
+
+With both keys set, the agent starts with the course key and switches to DeepSeek when the course key fails (spend
+limit, outage); the conversation continues with its full context. `turn["model"]` says which LLM answered, and
+`on_event` receives `{"type": "fallback", "from", "to", "error"}` when it switches.
+
+Optional: `GOOGLE_MAPS_API_KEY` (Places API (New) enabled) lets "apartments near <any place>" questions locate
+places such as "The Domain" or "Tesla Giga Texas". Without it, "near" works only for property names and UT campus
+buildings. Lookups are cached in `data/raw/google/place_search/` and capped at 1,000 per month
+(`PLACE_SEARCH_MONTHLY_CAP` in `src/config.py`; Google's free tier is 5,000).
+
 ## 4. Check the setup
 
 ```bash
@@ -85,6 +104,7 @@ turn = agent.ask_turn("比较一下 Revolve 和 Medina Highlands",
 turn["answer"]        # markdown text, always in English
 turn["property_ids"]  # properties this turn was about, e.g. ['P373', 'P400']: highlight these on the map
 turn["tool_calls"]    # [{"tool", "arguments", "result"}], full tool results (tables, quotes, numbers)
+turn["checks"]        # rule checks of the answer: [{"type", "severity", "detail"}], [] = nothing found
 turn["cost_usd"], turn["seconds"], turn["tokens"]
 agent.reset()         # start a new conversation
 ```

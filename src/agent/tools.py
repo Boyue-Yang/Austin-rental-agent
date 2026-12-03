@@ -18,6 +18,7 @@ Tools: resolve_property, search_properties, get_property, research_property, com
 get_review_evidence, search_reviews, get_nearby, run_sql.
 """
 import json
+import math
 import re
 import sqlite3
 from difflib import SequenceMatcher
@@ -132,6 +133,7 @@ def resolve_property(name: str, limit: int = 5) -> dict:
     elif top[0]["match_score"] >= 0.85 and (len(top) == 1 or top[0]["match_score"] - top[1]["match_score"] >= 0.08):
         status = "match"
         interpreted = _interpreted_as(name, top[0]["name"])
+        top = top[:1]  # the other, merely similar names misled the model (taken as "nearby" properties)
     else:
         status = "ambiguous"
     result = {"status": status, "candidates": top}
@@ -268,107 +270,399 @@ def _commute(conn, place_id: str) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------------------------- places ("near X")
+CAMPUS_ALIASES = {"ut": "tower", "ut austin": "tower", "campus": "tower", "ut campus": "tower", "ut tower": "tower",
+                  "tower": "tower", "main building": "tower", "university of texas": "tower",
+                  "gdc": "gdc", "gates dell complex": "gdc", "pcl": "pcl", "perry castaneda library": "pcl",
+                  "eer": "engineering", "engineering": "engineering", "dell med": "dell_med",
+                  "dell medical school": "dell_med", "moody": "moody", "law school": "law", "ut law": "law"}
+
+
+def _km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Straight-line (great-circle) distance in km."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lng2 - lng1) / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(a))
+
+
+def _in_austin(lat: float, lng: float) -> bool:
+    (s, w), (n, e) = config.AUSTIN_BOUNDS
+    return s <= lat <= n and w <= lng <= e
+
+
+def _google_place_search(query: str) -> dict:
+    """Google Places Text Search, biased to Austin; cached per query, at most PLACE_SEARCH_MONTHLY_CAP paid calls."""
+    import hashlib
+    import os
+    from datetime import date
+    key = os.getenv("GOOGLE_MAPS_API_KEY")
+    if not key:
+        return {"error": "place lookup is not configured on this server (no GOOGLE_MAPS_API_KEY)"}
+    q = " ".join(query.lower().split())
+    path = config.PLACE_SEARCH_DIR / f"{hashlib.sha1(q.encode()).hexdigest()[:16]}.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    log = config.PLACE_SEARCH_DIR / "calls.log"
+    month = date.today().strftime("%Y-%m")
+    used = sum(line.startswith(month) for line in log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+    if used >= config.PLACE_SEARCH_MONTHLY_CAP:
+        return {"error": "monthly limit of place lookups reached; ask the user for a property name or ZIP code"}
+    import requests
+    (s, w), (n, e) = config.AUSTIN_BOUNDS
+    r = requests.post("https://places.googleapis.com/v1/places:searchText", timeout=20, headers={
+        "X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.location"},
+        json={"textQuery": query, "pageSize": 3, "locationBias": {"rectangle": {
+            "low": {"latitude": s, "longitude": w}, "high": {"latitude": n, "longitude": e}}}})
+    config.PLACE_SEARCH_DIR.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"{date.today().isoformat()}\t{r.status_code}\t{q}\n")
+    if r.status_code != 200:
+        return {"error": f"place lookup failed (HTTP {r.status_code})"}
+    result = {"query": query, "places": [
+        {"name": p.get("displayName", {}).get("text"), "address": p.get("formattedAddress"),
+         "lat": p["location"]["latitude"], "lng": p["location"]["longitude"]}
+        for p in r.json().get("places", []) if "location" in p]}
+    path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
+def _is_area_name(text: str) -> bool:
+    """True when text is a place name of the system prompt's area guide ('The Domain', 'Mueller', 'Hyde Park') and
+    does not say it means an apartment."""
+    from src.agent.prompt import SYSTEM_PROMPT
+    words = WORD.findall(text.lower())
+    if not words or {"apartment", "apartments", "apts", "apt"} & set(words):
+        return False
+    guide = SYSTEM_PROMPT.split("## Area guide")[-1].lower()
+    core = [w for w in words if w not in ("the", "area", "near", "in")]
+    return bool(core) and f" {' '.join(core)}" in " " + " ".join(WORD.findall(guide)) + " "
+
+
+def locate_place(place: str) -> dict:
+    """Where a place is: a property of the database, a UT campus point, or (Google) any other place in Austin.
+    Returns {"status": "found", "place": {...}} or the resolve / lookup status to show the user."""
+    text = (place or "").strip()
+    if not text:
+        return {"status": "not_found", "hint": "No place given."}
+    key = " ".join(WORD.findall(text.lower()))
+    if key in CAMPUS_ALIASES or key in config.CAMPUS_POINTS:
+        label, lat, lng = config.CAMPUS_POINTS[CAMPUS_ALIASES.get(key, key)]
+        return {"status": "found", "place": {"name": label, "source": "UT campus point", "lat": lat, "lng": lng}}
+    conn = _db()
+    if SHORT_ID.match(text) or text.startswith("ChIJ"):
+        s = _summary(conn, text)
+        conn.close()
+        if "error" in s:
+            return {"status": "not_found", "hint": s["error"]}
+        return {"status": "found", "place": {"name": s["name"], "address": s["address"], "source": "property",
+                                             "id": s["property_id"], "lat": s["lat"], "lng": s["lng"]}}
+    conn.close()
+    r = resolve_property(text)
+    if r["status"] == "match" and _is_area_name(text):
+        # "The Domain", "Mueller": an area that also names a property ("Residences at the Domain") -> the place first
+        g = _google_place_search(f"{text}, Austin, TX")
+        places = [p for p in g.get("places", []) if _in_austin(p["lat"], p["lng"])]
+        if places:
+            return {"status": "found", "place": {**places[0], "source": "Google Maps search"},
+                    "hint": f"Taken as the area / place '{text}', not the property {r['candidates'][0]['name']}: "
+                            "say so in the answer."}
+    if r["status"] == "match":
+        c = r["candidates"][0]
+        conn = _db()
+        s = dict(conn.execute("SELECT lat, lng FROM property_summary WHERE property_id = ?", (c["id"],)).fetchone())
+        conn.close()
+        out = {"status": "found", "place": {"name": c["name"], "address": c["address"], "source": "property",
+                                            "id": c["id"], "lat": s["lat"], "lng": s["lng"]}}
+        if r.get("interpreted_as"):
+            out["interpreted_as"] = r["interpreted_as"]
+        return out
+    if r["status"] == "confirm":
+        return r
+    g = _google_place_search(text if "austin" in key else f"{text}, Austin, TX")
+    if "error" in g:
+        return {"status": "not_found", "hint": g["error"]}
+    places = [p for p in g["places"] if _in_austin(p["lat"], p["lng"])]
+    if not places:
+        return {"status": "not_found", "hint": f"No place called '{text}' found in the Austin area. Ask the user for "
+                                              "an address, a nearby landmark or a ZIP code."}
+    best = places[0]
+    return {"status": "found", "place": {**best, "source": "Google Maps search"},
+            "hint": "Google's best match: say which place you used (name and address); if it is a chain or the user "
+                    "may have meant another location, mention that they can give an address."}
+
+
 # --------------------------------------------------------------------------------------------- search_properties
-def search_properties(max_rent: float | None = None, bedrooms: list[str] | None = None,
-                      per_bed: str = "include", commute_mode: str | None = None, max_commute_min: float | None = None,
-                      destination: str = "tower", postal_codes: list[str] | None = None,
-                      amenities: list[str] | None = None, avoid_topics: list[str] | None = None,
-                      max_topic_neg_rate: float = 0.10, min_google_rating: float | None = None,
-                      min_year_built: int | None = None, exclude_management: list[str] | None = None,
-                      sort_by: str = "rent", limit: int = 10) -> dict:
-    """Filter and rank properties in property_summary (operational, non-senior only)."""
+BEDS_PER_UNIT = {"studio": 1, "1b": 1, "2b": 2, "3b": 3, "4b_plus": 4}
+SORTS = ["rent", "commute", "rating", "newest", "distance"]
+AUSTIN_ZIP = re.compile(r"^787\d\d$")
+COMMUTE_NOTES = {"walk": "Walking time on the street network at 4.8 km/h, no waiting at lights.",
+                 "bike": "Cycling time on the street network at 16 km/h, no hills.",
+                 "transit": "Bus time from Google, weekday 8:30 departure, includes walking to stops."}
+
+
+def _invalid(param: str, value, allowed) -> dict:
+    return {"error": f"{param}: {value!r} is not a valid value; use one of {list(allowed)}"}
+
+
+def _per_person(s: dict, beds: list[str]) -> dict:
+    """Rent per person: whole units split by bedrooms, per-bed prices as they are."""
+    out = {}
+    for b in beds:
+        lo, hi = s[f"rent_min_{b}"], s[f"rent_max_{b}"]
+        if lo is None:
+            continue
+        n = 1 if s["rent_per_bed"] == 1 else BEDS_PER_UNIT[b]
+        lo, hi = lo / n, (hi if hi is not None else lo) / n
+        out[BED_LABELS[b]] = _money(lo) if round(hi) == round(lo) else f"{_money(lo)}-{_money(hi)}"
+    return out
+
+
+def search_properties(max_rent: float | None = None, max_rent_per_person: float | None = None,
+                      bedrooms: list[str] | None = None, per_bed: str = "include", commute_mode: str | None = None,
+                      max_commute_min: float | None = None, destination: str = "tower",
+                      postal_codes: list[str] | None = None, amenities: list[str] | None = None,
+                      avoid_topics: list[str] | None = None, max_topic_neg_rate: float = 0.10,
+                      min_google_rating: float | None = None, min_year_built: int | None = None,
+                      exclude_management: list[str] | None = None, near: str | None = None,
+                      max_distance_km: float | None = None, sort_by: str | None = None, limit: int = 10) -> dict:
+    """Filter and rank properties in property_summary (operational, non-senior only); with near, only those within
+    max_distance_km (straight line) of that place, nearest first unless sort_by says otherwise.
+    Inconsistent or unknown arguments are errors (the model corrects them) rather than silently ignored filters.
+    With no result, "zero_results" says how many properties each filter alone excludes."""
+    bedrooms, amenities = list(bedrooms or []), list(amenities or [])
+    avoid_topics = [_topic_code(t) for t in avoid_topics or []]
+    postal_codes = [str(z).strip() for z in postal_codes or []]
+    for name, values, allowed in (("bedrooms", bedrooms, BEDROOMS), ("amenities", amenities, AMENITIES),
+                                  ("avoid_topics", avoid_topics, TOPICS)):
+        for v in values:
+            if v not in allowed:
+                return _invalid(name, v, allowed)
+    for z in postal_codes:
+        if not AUSTIN_ZIP.match(z):
+            return {"error": f"postal_codes: {z!r} is not an Austin ZIP code (they look like 78705)"}
+    if per_bed not in ("include", "exclude", "only"):
+        return _invalid("per_bed", per_bed, ["include", "exclude", "only"])
+    if commute_mode is not None and commute_mode not in MODES:
+        return _invalid("commute_mode", commute_mode, MODES)
+    if destination not in DESTINATIONS:
+        return _invalid("destination", destination, DESTINATIONS)
+    if sort_by is not None and sort_by not in SORTS:
+        return _invalid("sort_by", sort_by, SORTS)
+    if max_commute_min is not None and commute_mode is None:
+        return {"error": "max_commute_min needs commute_mode (walk, bike or transit)"}
+    if (max_distance_km is not None or sort_by == "distance") and not near:
+        return {"error": "max_distance_km and sort_by='distance' need near (the place to measure from)"}
+    if max_rent is not None and max_rent_per_person is not None:
+        return {"error": "give max_rent (budget for a whole unit) or max_rent_per_person (budget of one person "
+                         "sharing a unit), not both"}
+    if max_rent_per_person is not None and not bedrooms:
+        return {"error": "max_rent_per_person needs bedrooms, e.g. ['2b'] for one room in a 2-bedroom"}
     limit = max(1, min(int(limit), 25))
-    where, params, assumptions = ["s.is_operational = 1", "s.is_senior = 0"], [], [
-        "Senior communities and closed properties are never included.",
-        PRICE_NOTE.format(date="2026-11-27")]
-    beds = [b for b in (bedrooms or []) if b in BEDROOMS]
-    rent_cols = [f"s.rent_min_{b}" for b in beds] or ["s.rent_min_any"]
+    anchor = located = None
+    if near:
+        located = locate_place(near)
+        if located["status"] != "found":
+            return {"error": f"could not locate '{near}'", "locate": located}
+        anchor = located["place"]
+        max_distance_km = float(max_distance_km or config.NEAR_DEFAULT_KM)
+    sort_by = sort_by or ("distance" if anchor else "rent")
+
+    assumptions = ["Senior communities and closed properties are never included.", PRICE_NOTE.format(date="2026-11-27")]
+    conds = []  # (label, sql, params): every filter, so a zero result can say which one excludes everything
+    rent_cols = [f"s.rent_min_{b}" for b in bedrooms] or ["s.rent_min_any"]
     rent_expr = f"MIN({', '.join(f'COALESCE({c}, 1e9)' for c in rent_cols)})" if len(rent_cols) > 1 else rent_cols[0]
-    if beds:
-        where.append("(" + " OR ".join(f"{c} IS NOT NULL" for c in rent_cols) + ")")
+    if bedrooms:
+        conds.append(("bedrooms " + "/".join(bedrooms), "(" + " OR ".join(f"{c} IS NOT NULL" for c in rent_cols) + ")",
+                      []))
     if max_rent is not None:
-        where.append(f"{rent_expr} <= ?")
-        params.append(max_rent)
+        conds.append((f"max_rent {max_rent:g}", f"{rent_expr} <= ?", [max_rent]))
         assumptions.append("Properties without a listed price for the requested floor plans are left out.")
+    if max_rent_per_person is not None:
+        x = float(max_rent_per_person)
+        parts, ps = [], []
+        for b in bedrooms:
+            parts.append(f"s.rent_min_{b} <= CASE WHEN s.rent_per_bed = 1 THEN ? ELSE ? END")
+            ps += [x, x * BEDS_PER_UNIT[b]]
+        conds.append((f"max_rent_per_person {x:g}", "(" + " OR ".join(parts) + ")", ps))
+        example = next((b for b in bedrooms if BEDS_PER_UNIT[b] > 1), bedrooms[0])
+        assumptions.append(f"Shared budget of {_money(x)} per person: whole units are compared at {_money(x)} x "
+                           f"bedrooms (e.g. {BED_LABELS[example]} up to {_money(x * BEDS_PER_UNIT[example])}); "
+                           f"student housing priced per bed is compared at {_money(x)} per bed. "
+                           "rent_per_person in the results shows the split.")
     if per_bed == "exclude":
-        where.append("COALESCE(s.rent_per_bed, 0) = 0")
+        conds.append(("per_bed exclude", "COALESCE(s.rent_per_bed, 0) = 0", []))
         assumptions.append("Student properties priced per bed are left out (whole-unit prices only).")
     elif per_bed == "only":
-        where.append("s.rent_per_bed = 1")
-    if commute_mode in MODES and max_commute_min is not None:
-        if destination == "nearest":
-            where.append(f"s.{commute_mode}_min_nearest_campus <= ?")
-        else:
-            where.append("(SELECT minutes FROM commute_times c WHERE c.place_id = s.place_id "
-                         "AND c.destination = ? AND c.mode = ?) <= ?")
-            params += [destination, commute_mode]
-        params.append(max_commute_min)
-        assumptions.append({"walk": "Walking time on the street network at 4.8 km/h, no waiting at lights.",
-                            "bike": "Cycling time on the street network at 16 km/h, no hills.",
-                            "transit": "Bus time from Google, weekday 8:30 departure, includes walking to stops."
-                            }[commute_mode])
+        conds.append(("per_bed only", "s.rent_per_bed = 1", []))
+    commute_col = None
+    if commute_mode:
+        commute_col = (f"s.{commute_mode}_min_nearest_campus" if destination == "nearest" else
+                       f"(SELECT minutes FROM commute_times c WHERE c.place_id = s.place_id "
+                       f"AND c.destination = '{destination}' AND c.mode = '{commute_mode}')")
+        if max_commute_min is not None:
+            conds.append((f"{commute_mode} <= {max_commute_min:g} min to {destination}", f"{commute_col} <= ?",
+                          [max_commute_min]))
+        assumptions.append(COMMUTE_NOTES[commute_mode])
     if postal_codes:
-        where.append(f"s.postal_code IN ({','.join('?' * len(postal_codes))})")
-        params += list(postal_codes)
-    for a in amenities or []:
-        if a in AMENITIES:
-            where.append(f"s.{AMENITIES[a]} = 1")
+        conds.append(("ZIP codes " + ",".join(postal_codes), f"s.postal_code IN ({','.join('?' * len(postal_codes))})",
+                      postal_codes))
+    for a in amenities:
+        conds.append((f"amenity {a}", f"s.{AMENITIES[a]} = 1", []))
     if amenities:
         assumptions.append("Amenity filters keep only properties whose apartments.com listing mentions the amenity; "
                            "properties without an amenity list are left out.")
-    avoid_topics = [_topic_code(t) for t in avoid_topics or []]
     for t in avoid_topics:
-        if t in TOPICS:
-            where.append(f"s.{t}_neg_rate <= ? AND s.n_lived_reviews >= 5")
-            params.append(max_topic_neg_rate)
+        conds.append((f"avoid {TOPIC_LABELS[t]}", f"s.{t}_neg_rate <= ? AND s.n_lived_reviews >= 5",
+                      [max_topic_neg_rate]))
     if avoid_topics:
         assumptions.append(f"Topic filter: at most {max_topic_neg_rate:.0%} of resident reviews negative about "
                            "the topic (review classifier), with at least 5 such reviews.")
     if min_google_rating is not None:
-        where.append("s.google_rating >= ?")
-        params.append(min_google_rating)
+        conds.append((f"min_google_rating {min_google_rating:g}", "s.google_rating >= ?", [min_google_rating]))
     if min_year_built is not None:
-        where.append("s.year_built >= ?")
-        params.append(min_year_built)
+        conds.append((f"min_year_built {min_year_built}", "s.year_built >= ?", [min_year_built]))
         assumptions.append("Year built is known for only about half the properties; the others are left out.")
     for m in exclude_management or []:
-        where.append("COALESCE(s.management_company, '') NOT LIKE ?")
-        params.append(f"%{m}%")
+        conds.append((f"exclude {m}", "COALESCE(s.management_company, '') NOT LIKE ?", [f"%{m}%"]))
     if exclude_management:
         assumptions.append("Properties with an unknown management company are kept (they might still be managed by "
                            "the excluded company).")
-
-    commute_col = None
-    if commute_mode in MODES:
-        commute_col = (f"s.{commute_mode}_min_nearest_campus" if destination == "nearest" else
-                       f"(SELECT minutes FROM commute_times c WHERE c.place_id = s.place_id "
-                       f"AND c.destination = '{destination}' AND c.mode = '{commute_mode}')")
+    near_label = f"within {max_distance_km:g} km of {anchor['name']}" if anchor else None
     order = {"rent": f"{rent_expr} IS NULL, {rent_expr}",
              "commute": f"{commute_col or 's.walk_min_tower'}",
              "rating": "s.google_rating DESC, s.google_review_count DESC",
              "newest": "s.year_built IS NULL, s.year_built DESC"}.get(sort_by, "s.google_rating DESC")
-    sql = f"SELECT s.* {', ' + commute_col + ' AS commute_min' if commute_col else ''} FROM property_summary s " \
-          f"WHERE {' AND '.join(where)} ORDER BY {order}"
     conn = _db()
-    rows = conn.execute(sql, params).fetchall()
+
+    def fetch(used: list, apply_near: bool = True) -> list[dict]:
+        where = ["s.is_operational = 1", "s.is_senior = 0"] + [c[1] for c in used]
+        sql = f"SELECT s.* {', ' + commute_col + ' AS commute_min' if commute_col else ''} " \
+              f"FROM property_summary s WHERE {' AND '.join(where)} ORDER BY {order}"
+        rows = [dict(r) for r in conn.execute(sql, [p for c in used for p in c[2]]).fetchall()]
+        if anchor:
+            for r in rows:
+                r["distance_km"] = _km(anchor["lat"], anchor["lng"], r["lat"], r["lng"])
+            rows = [r for r in rows if r["property_id"] != anchor.get("id")
+                    and (not apply_near or r["distance_km"] <= max_distance_km)]
+            if sort_by == "distance":
+                rows.sort(key=lambda r: r["distance_km"])
+        return rows
+
+    rows = fetch(conds)
+    zero = None
+    if not rows and (conds or anchor):
+        # funnel: properties left after adding the filters one by one, so the one that empties the list is visible
+        funnel = ([[near_label, len(fetch([], True))]] if anchor else []) +                  [[c[0], len(fetch(conds[:i + 1], bool(anchor)))] for i, c in enumerate(conds)]
+        zero = {"properties_left_after_each_filter": funnel,
+                "hint": "No property passes all filters. The list shows how many are left as each filter is added: "
+                        "tell the user which filter(s) leave nothing and offer to relax them; do not invent results."}
     conn.close()
+    if anchor:
+        assumptions.append(f"Within {max_distance_km:g} km ({max_distance_km / 1.609344:.1f} miles) in a straight "
+                           f"line of {anchor['name']}" + (f", {anchor['address']}" if anchor.get("address") else "")
+                           + f" (located as: {anchor['source']}); walking distance is longer.")
     results = []
     for r in rows[:limit]:
-        r = dict(r)
         results.append(_clean({
             "id": r["property_id"], "name": r["name"], "zip": r["postal_code"],
+            "distance_km": round(r["distance_km"], 2) if anchor else None,
             "google_rating": f"{r['google_rating']} ({r['google_review_count']} ratings)",
-            "rent": _rents(r, beds or None), "required_monthly_fees": r["required_monthly_fixed"],
+            "rent": _rents(r, bedrooms or None),
+            "rent_per_person": _per_person(r, bedrooms) if max_rent_per_person is not None else None,
+            "required_monthly_fees": r["required_monthly_fixed"],
             "minutes_to_ut_tower": _clean({"walk": _minutes(r["walk_min_tower"]),
                                            "bike": _minutes(r["bike_min_tower"]),
                                            "bus": _minutes(r["transit_min_tower"])}),
             "commute_min": _minutes(r.get("commute_min")) if commute_col and destination != "tower" else None,
             "year_built": r["year_built"], "management": r["management_company"],
             "resident_reviews": r["n_lived_reviews"],
-            "negative_share": {TOPIC_LABELS[t]: _pct(r[f"{t}_neg_rate"]) for t in (avoid_topics or []) if t in TOPICS},
+            "negative_share": {TOPIC_LABELS[t]: _pct(r[f"{t}_neg_rate"]) for t in avoid_topics},
             "flags": [f for f in _flags(r) if not f.startswith(("SENIOR", "not operational"))]}))
-    return {"matched": len(rows), "returned": len(results), "sorted_by": sort_by, "assumptions": assumptions,
-            "results": results}
+    out = {"matched": len(rows), "returned": len(results), "sorted_by": sort_by,
+           "filters": [c[0] for c in conds] + ([near_label] if anchor else []), "assumptions": assumptions,
+           "results": results}
+    if zero:
+        out["zero_results"] = zero
+    if anchor:
+        out = {"near": {k: v for k, v in anchor.items() if k not in ("lat", "lng", "id")}, **out}
+        if located.get("hint"):
+            out["near_hint"] = located["hint"]
+        if located.get("interpreted_as"):
+            out["interpreted_as"] = located["interpreted_as"]
+    return out
+
+
+# ------------------------------------------------------------------- filters the user did not ask for (agent only)
+# The small model tends to fill every parameter of search_properties (amenities, ratings, ZIP codes...) and so finds
+# nothing. call_tool(..., user_text=...) keeps such a filter only when the user's messages mention it (English or
+# Chinese words below); dropped ones are reported in the result. Lists err on the side of keeping a filter.
+REQUEST_WORDS = {
+    "in_unit_washer_dryer": ["washer", "dryer", "laundry", "w/d", "洗衣", "烘干", "洗烘"],
+    "gym": ["gym", "fitness", "workout", "健身"],
+    "pool": ["pool", "swim", "泳池", "游泳"],
+    "furnished": ["furnish", "furniture", "家具"],
+    "pets_allowed": ["pet", "dog", "cat", "宠物", "狗", "猫"],
+    "individual_leases": ["individual lease", "by the bed", "per bed", "单独", "按床位"],
+    "roommate_matching": ["roommate match", "matching", "匹配"],
+    "shuttle_to_campus": ["shuttle", "班车", "校车"],
+    "noise": ["quiet", "noise", "noisy", "loud", "安静", "吵", "噪"],
+    "safety_security": ["safe", "security", "crime", "theft", "stolen", "package", "安全", "治安", "偷", "包裹"],
+    "pests_mold": ["pest", "bug", "roach", "mold", "mice", "rat", "insect", "虫", "蟑螂", "霉", "老鼠"],
+    "maintenance_repairs": ["maintenance", "repair", "fix", "维修", "修"],
+    "unit_facilities": ["appliance", "a/c", "air con", "internet", "wifi", "wi-fi", "空调", "网络", "电器"],
+    "elevators_access": ["elevator", "access", "gate", "电梯", "门禁"],
+    "cleanliness": ["clean", "dirty", "trash", "干净", "脏", "卫生"],
+    "parking": ["parking", "garage", "car", "停车", "车位"],
+    "staff_management": ["staff", "management", "manager", "office", "物业", "管理", "员工"],
+    "leasing_process": ["lease", "leasing", "application", "move-in", "签约", "租约", "申请"],
+    "fees_deposit": ["fee", "deposit", "charge", "hidden cost", "费", "押金"],
+    "amenities": ["amenit", "设施"],
+    "unit_building": ["unit", "building", "layout", "房子", "房间", "楼"],
+    "location": ["location", "neighborhood", "位置", "地段"],
+    "min_google_rating": ["rating", "rated", "star", "review", "reputation", "评分", "星", "好评", "口碑", "评价"],
+    "min_year_built": ["new", "modern", "built", "renovat", "新", "年"],
+    "commute": ["walk", "bike", "biking", "cycl", "bus", "transit", "commute", "minute", "min ", "close", "near",
+                "campus", "school", "class", "gdc", "pcl", "tower", "步行", "走路", "骑", "公交", "巴士", "通勤",
+                "分钟", "近", "学校", "校园", "上课"],
+    "area": ["west campus", "north campus", "hyde park", "downtown", "east austin", "clarksville", "tarrytown",
+             "south austin", "south congress", "mueller", "cherrywood", "riverside", "highland", "north lamar",
+             "brentwood", "allandale", "crestview", "north austin", "domain", "arboretum", "northwest hills",
+             "east mlk", "zip", "area", "neighborhood", "西校区", "北校区", "市中心", "东奥斯汀", "南奥斯汀", "区域",
+             "地区", "社区", "街区"],
+}
+
+
+def _asked(key: str, text: str) -> bool:
+    return any(w in text for w in REQUEST_WORDS[key])
+
+
+def drop_unrequested_filters(args: dict, user_text: str) -> tuple[dict, list[str]]:
+    """search_properties arguments without the filters the user's messages never mention, plus what was dropped."""
+    text = (user_text or "").lower()
+    args, dropped = dict(args), []
+    for key, code in (("amenities", str), ("avoid_topics", _topic_code)):
+        values = args.get(key) or []
+        keep = [v for v in values if code(v) not in REQUEST_WORDS or _asked(code(v), text)]
+        gone = [v for v in values if v not in keep]
+        if gone:
+            dropped.append(f"{key}: {', '.join(gone)}")
+            args[key] = keep
+    for key in ("min_google_rating", "min_year_built"):
+        if args.get(key) is not None and not _asked(key, text):
+            dropped.append(f"{key} {args.pop(key)}")
+    if args.get("max_commute_min") is not None and not _asked("commute", text):
+        dropped.append(f"max_commute_min {args.pop('max_commute_min')} ({args.get('commute_mode') or 'no mode'})")
+        if args.get("sort_by") != "commute":
+            args.pop("commute_mode", None)
+    zips = args.get("postal_codes") or []
+    if zips and not (_asked("area", text) or any(z in text for z in map(str, zips))):
+        dropped.append(f"postal_codes {', '.join(map(str, zips))}")
+        args.pop("postal_codes")
+    gone = [m for m in args.get("exclude_management") or [] if str(m).lower() not in text]
+    if gone:
+        dropped.append(f"exclude_management: {', '.join(gone)}")
+        args["exclude_management"] = [m for m in args["exclude_management"] if m not in gone]
+    return args, dropped
 
 
 # --------------------------------------------------------------------------------------------- get_property
@@ -761,13 +1055,22 @@ TOOLS = [
                         ["name"])},
     {"name": "search_properties",
      "description": "Search and rank apartment communities near UT Austin with hard filters. Use it for 'find me "
-                    "an apartment...' questions. Results never include senior communities or closed properties. "
+                    "an apartment...' questions, and with near for 'apartments near <place>' (another property, a "
+                    "store, an office, a park, an address): do not imitate a location with commute or ZIP filters. "
+                    "Pass ONLY the filters the user asked for (leave the others out; never add amenities, ratings, "
+                    "years, ZIP codes or topics on your own). If nothing matches, the result shows which filter "
+                    "leaves nothing. Results never include senior communities or closed properties. "
                     "Report the returned 'assumptions' in the answer. Student housing is usually priced per bed: "
                     "use per_bed='exclude' when the user wants a whole unit for themselves, 'only' when they ask "
                     "for student housing / individual leases.",
      "parameters": _obj({
-         "max_rent": {"type": "number", "description": "Monthly rent ceiling in USD (lowest listed rent of the "
-                                                       "requested floor plans must be at or below it)"},
+         "max_rent": {"type": "number", "description": "Monthly rent ceiling in USD for the whole unit (lowest "
+                                                       "listed rent of the requested floor plans must be at or below "
+                                                       "it). Not for shared units: use max_rent_per_person"},
+         "max_rent_per_person": {"type": "number", "description": "Budget of ONE person sharing a unit ('one room in "
+                                                                  "a 2b2b', 'with a roommate, 1200 each'): whole units "
+                                                                  "are compared at this x bedrooms, per-bed student "
+                                                                  "housing at this. Needs bedrooms"},
          "bedrooms": {"type": "array", "items": {"type": "string", "enum": BEDROOMS},
                       "description": "Acceptable floor plans, e.g. ['studio','1b'] for one person living alone"},
          "per_bed": {"type": "string", "enum": ["include", "exclude", "only"]},
@@ -788,7 +1091,14 @@ TOOLS = [
          "min_year_built": {"type": "integer", "description": "For 'new' use 2015 unless the user says otherwise"},
          "exclude_management": {"type": "array", "items": {"type": "string"},
                                 "description": "Management companies to exclude, e.g. ['Greystar']"},
-         "sort_by": {"type": "string", "enum": ["rent", "commute", "rating", "newest"]},
+         "near": {"type": "string", "description": "Only properties near this place, as the user named it: a property "
+                                                  "(ID or name), a campus building, or any place in Austin (e.g. "
+                                                  "'The Domain', 'H-E-B Mueller', 'Tesla Giga Texas', an address). "
+                                                  "Results are nearest first"},
+         "max_distance_km": {"type": "number", "description": f"With near: straight-line radius, default "
+                                                              f"{config.NEAR_DEFAULT_KM:g} km"},
+         "sort_by": {"type": "string", "enum": ["rent", "commute", "rating", "newest", "distance"],
+                     "description": "Default: distance with near, else rent"},
          "limit": {"type": "integer", "description": "Default 10, max 25"}})},
     {"name": "get_property",
      "description": "Facts about ONE property: rent by bedroom count (one snapshot), fees and fee items, building, "
@@ -864,14 +1174,27 @@ FUNCTIONS = {"resolve_property": resolve_property, "search_properties": search_p
 ALIASES = {"place_id": "property_id", "id": "property_id", "place_ids": "property_ids", "ids": "property_ids"}
 
 
-def call_tool(name: str, arguments: dict | str) -> dict:
-    """Run a tool by name; errors come back as {"error": ...} so the model can correct itself."""
+ZERO_IS_UNSET = {"max_rent", "max_rent_per_person", "min_google_rating", "min_year_built", "max_commute_min",
+                 "max_distance_km"}  # the model writes 0 for "no limit"
+
+
+def call_tool(name: str, arguments: dict | str, user_text: str | None = None) -> dict:
+    """Run a tool by name; errors come back as {"error": ...} so the model can correct itself.
+    user_text (the user's messages of the conversation, given by the agent loop): search filters the user never
+    mentioned are dropped and listed under "ignored_filters"."""
     try:
         args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
         if name not in FUNCTIONS:
             return {"error": f"unknown tool {name}"}
-        args = {ALIASES.get(k, k): v for k, v in args.items() if v not in ("", None)}  # "" = not given
+        args = {ALIASES.get(k, k): v for k, v in args.items()
+                if v not in ("", None, []) and not (k in ZERO_IS_UNSET and v == 0)}  # "", [], 0 = not given
+        dropped = []
+        if name == "search_properties" and user_text is not None:
+            args, dropped = drop_unrequested_filters(args, user_text)
         result = FUNCTIONS[name](**args)
+        if dropped and isinstance(result, dict):
+            result = {"ignored_filters": {"dropped": dropped, "note": "The user did not ask for these filters, so "
+                                          "they were not applied. Add one only if the user asks for it."}, **result}
         if name != "resolve_property" and isinstance(result, dict) and "error" not in result:
             # a name passed straight to a tool (resolve_property skipped) that matched only by similarity
             notes = [n for n in (_interpreted_as(ref, r["candidates"][0]["name"])

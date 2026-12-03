@@ -116,6 +116,13 @@ CAMPUS_POINTS = {
     "moody": ("Moody College of Communication (2504 Whitis Ave)", 30.28916, -97.74080),
     "law": ("School of Law (Townes Hall)", 30.28854, -97.73080),
 }
+# "Near <place>" searches of the agent (src.agent.tools.locate_place): Google Places Text Search for places that are
+# neither a property nor a campus point. Text Search Pro: 5,000 free per month, then about $32 per 1,000; the cap
+# stops paid lookups well inside the free tier (cached queries do not count). Results outside AUSTIN_BOUNDS are refused.
+PLACE_SEARCH_DIR = ROOT / "data" / "raw" / "google" / "place_search"
+PLACE_SEARCH_MONTHLY_CAP = 1000
+AUSTIN_BOUNDS = ((30.05, -98.05), (30.65, -97.45))  # (south, west), (north, east)
+NEAR_DEFAULT_KM = 2.0
 WALK_SPEED_KMH = 4.8   # about 3 mph; waiting at lights not included
 BIKE_SPEED_KMH = 16.0  # about 10 mph; hills not included
 OSM_DIR = ROOT / "data" / "raw" / "osm"
@@ -145,5 +152,18 @@ NEARBY_CATEGORIES = {
 # the running cost display only; check them on the OpenAI pricing page.
 AGENT_BASE_URL = os.getenv("OPENAI_BASE_URL") or "https://api.portkey.ai/v1"
 AGENT_MODEL = os.getenv("AGENT_MODEL") or "@30875-fall26-openai/gpt-5-nano"
-AGENT_PRICES = {"gpt-5-nano": (0.05, 0.005, 0.40)}
+# Backup LLM: DeepSeek (own key DEEPSEEK_API_KEY, Chat Completions API). AGENT_BACKEND picks the first backend
+# (openai = the course key through Portkey); with AGENT_FALLBACK on, the agent switches to the other configured backend
+# when the first one fails (spend limit 429, outage, wrong key) and stays on it for the rest of the conversation.
+AGENT_BACKEND = os.getenv("AGENT_BACKEND") or "openai"  # openai | deepseek
+AGENT_FALLBACK = os.getenv("AGENT_FALLBACK", "1") != "0"
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
+DEEPSEEK_MODELS = ["deepseek-v4-pro", "deepseek-flash"]  # v4-pro: stronger, about 4x the price of flash
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL") or DEEPSEEK_MODELS[0]
+DEEPSEEK_THINKING = os.getenv("DEEPSEEK_THINKING", "0") == "1"  # off: faster and cheaper for this tool-calling agent
+# USD per 1M tokens: (input, cached input, output). DeepSeek: peak prices from api-docs.deepseek.com 2026-12-03
+# (off-peak is half), so the shown cost is an upper bound.
+AGENT_PRICES = {"gpt-5-nano": (0.05, 0.005, 0.40), "deepseek-flash": (0.30, 0.006, 1.20),
+                "deepseek-v4-pro": (1.32, 0.044, 3.96)}
 AGENT_MAX_STEPS = 10
+AGENT_TIMEOUT_S = 90  # one LLM call; a hung call then counts as an outage (fallback) instead of waiting minutes

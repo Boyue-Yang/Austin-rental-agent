@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # streamlit runs this file as a script
     sys.path.insert(0, str(ROOT))
 
+import os  # noqa: E402
+
 import streamlit as st  # noqa: E402
 
 from src import config  # noqa: E402
@@ -38,9 +40,17 @@ TOOL_LABELS = {"resolve_property": "查找公寓名称", "search_properties": "�
 
 st.set_page_config(page_title="Agent playground", layout="wide")
 state = st.session_state
+LLMS = [(b, m) for b, m, key in [("openai", config.AGENT_MODEL, "OPENAI_API_KEY")] +
+        [("deepseek", m, "DEEPSEEK_API_KEY") for m in config.DEEPSEEK_MODELS] if os.getenv(key)]
 if "agent" not in state:
     state.agent = Agent()
     state.turns = []  # {"question", "turn", "saved"}
+
+
+def pick_llm() -> None:
+    backend, model = state.llm
+    state.agent = Agent(model, backend=backend)
+    state.turns = []
 
 
 def new_conversation() -> None:
@@ -51,16 +61,33 @@ def new_conversation() -> None:
 def save_feedback(i: int, rating: str, note: str) -> None:
     t = state.turns[i]
     record = {"at": datetime.now().isoformat(timespec="seconds"), "session": state.agent.session,
-              "model": state.agent.model, "turn_index": i,
+              "model": t["turn"].get("model", state.agent.model), "turn_index": i,
               "previous_questions": [x["question"] for x in state.turns[:i]],
               "question": t["question"], "answer": t["turn"]["answer"], "rating": rating, "note": note,
               "tool_calls": [{"tool": c["tool"], "arguments": c["arguments"],
                               "error": c["result"].get("error") if isinstance(c["result"], dict) else None}
                              for c in t["turn"]["tool_calls"]],
+              "checks": t["turn"].get("checks", []),
               "cost_usd": round(t["turn"]["cost_usd"], 5), "seconds": t["turn"]["seconds"]}
     with open(FEEDBACK, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
     t["saved"] = rating
+
+
+CHECK_LABELS = {"ungrounded_number": "数字无依据", "general_knowledge": "未调工具却给出事实",
+                "quote_not_found": "引文不是原文", "quote_paraphrased": "引文被改写",
+                "ungrounded_property": "公寓名无依据", "senior_not_flagged": "未标明老年社区 / 已关闭",
+                "not_english": "不是英文", "internal_name": "泄露字段名 / 工具名", "internal_id": "写了内部 ID",
+                "price_caveat": "价格未注明快照日期", "check_error": "核查出错"}
+
+
+def show_checks(checks: list[dict]) -> None:
+    if not checks:
+        st.caption(":green[规则核查: 未发现问题]")
+        return
+    color = {"high": "red", "medium": "orange", "low": "gray"}
+    for c in checks:
+        st.markdown(f":{color[c['severity']]}[⚠ {CHECK_LABELS.get(c['type'], c['type'])}]: {c['detail']}")
 
 
 def show_turn(i: int, t: dict) -> None:
@@ -70,9 +97,11 @@ def show_turn(i: int, t: dict) -> None:
     with st.chat_message("assistant"):
         st.markdown(turn["answer"])
         tok = turn["tokens"]
-        st.caption(f"{len(turn['tool_calls'])} tool calls · {turn['seconds']} s · ${turn['cost_usd']:.4f} · "
+        st.caption(f"{turn.get('model', '')} · {len(turn['tool_calls'])} tool calls · {turn['seconds']} s · "
+                   f"${turn['cost_usd']:.4f} · "
                    f"tokens in {tok['input']:,} (cached {tok['cached']:,}) / out {tok['output']:,} · "
                    f"properties {', '.join(turn['property_ids']) or '-'}")
+        show_checks(turn.get("checks", []))
         with st.expander(f"工具调用 ({len(turn['tool_calls'])})"):
             for n, c in enumerate(turn["tool_calls"], 1):
                 err = c["result"].get("error") if isinstance(c["result"], dict) else None
@@ -97,7 +126,10 @@ def show_turn(i: int, t: dict) -> None:
 
 with st.sidebar:
     st.header("Agent playground")
-    st.caption(f"model: {state.agent.model}")
+    current = next((x for x in LLMS if x[1] == state.agent.model), LLMS[0])
+    st.selectbox("模型(切换会开始新对话)", LLMS, index=LLMS.index(current), key="llm", on_change=pick_llm,
+                 format_func=lambda x: x[1].split("/")[-1] + (" (课程 key)" if x[0] == "openai" else ""))
+    st.caption(f"当前: {state.agent.model} · 出错时自动切换到另一个已配置的模型")
     st.button("新对话", on_click=new_conversation, use_container_width=True)
     total = sum(t["turn"]["cost_usd"] for t in state.turns)
     st.metric("本次对话费用", f"${total:.4f}")
@@ -117,7 +149,9 @@ if question:
     with st.chat_message("assistant"):
         with st.status("思考中...", expanded=True) as status:
             def on_event(e: dict) -> None:
-                if e["type"] == "tool_start":
+                if e["type"] == "fallback":
+                    status.write(f":orange[{e['from']} 不可用({e['error'][:80]}),改用 {e['to']}]")
+                elif e["type"] == "tool_start":
                     args = json.dumps(e["arguments"], ensure_ascii=False)
                     status.write(f"{TOOL_LABELS.get(e['tool'], e['tool'])}: `{args[:150]}`")
             try:

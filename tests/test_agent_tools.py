@@ -89,6 +89,22 @@ class AgentToolsTest(unittest.TestCase):
         self.assertIn("error", call_tool("get_property", {"id": "x"}))
         self.assertIn("error", call_tool("no_such_tool", {}))
 
+    def test_near_a_property_or_campus_point(self):
+        r = call_tool("search_properties", {"near": "revolve apartment", "limit": 5})
+        self.assertEqual(r["near"]["name"], "Revolve")
+        dists = [x["distance_km"] for x in r["results"]]
+        self.assertEqual(dists, sorted(dists))
+        self.assertTrue(all(0 < d <= 2 for d in dists))
+        self.assertNotIn("Revolve", [x["name"] for x in r["results"]])  # the place itself is left out
+        r = call_tool("search_properties", {"near": "GDC", "max_distance_km": 1.0})
+        self.assertEqual(r["near"]["source"], "UT campus point")
+        self.assertTrue(r["results"] and all(x["distance_km"] <= 1.0 for x in r["results"]))
+        self.assertEqual(call_tool("search_properties", {"near": "ECG"})["locate"]["status"], "confirm")
+
+    def test_match_returns_only_the_match(self):
+        r = call_tool("resolve_property", {"name": "revolve apartment"})  # similar names misled the model before
+        self.assertEqual([c["name"] for c in r["candidates"]], ["Revolve"])
+
     def test_misspelled_name_states_interpretation(self):
         r = call_tool("resolve_property", {"name": "Castillian"})
         self.assertEqual(r["status"], "match")
