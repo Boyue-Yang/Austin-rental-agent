@@ -100,7 +100,7 @@ export function FullPage({ p, d, places, campus, priceDate, reviewsNewest, onClo
         </div>
 
         <div className="fp-grid">
-          <ScoreCard p={p} r={r} d={d} />
+          <ScoreCard p={p} r={r} />
           <RentCard p={p} places={places} />
           <TopicsCard p={p} cache={cache} load={load} onAll={(topic, pol, word) => setDrawer({ topic, pol, word })} />
           <div className="fp-col">
@@ -116,16 +116,20 @@ export function FullPage({ p, d, places, campus, priceDate, reviewsNewest, onClo
   )
 }
 
-function ScoreCard({ p, r, d }: { p: Place; r: number | null; d?: FullDetail }) {
+const MIN_YEAR = 3 // a year needs this many reviews to be a point on a line
+
+function ScoreCard({ p, r }: { p: Place; r: number | null }) {
   const [tip, setTip] = useState(false)
   const total = p.lived + p.shoutouts
-  // the backend gives two periods (earlier 2022+, last 12 months) of all Google reviews with text
-  const order = (x: string) => (x.startsWith('earlier') ? 0 : 1)
-  const per = (d?.trend ?? []).filter((t) => t.reviews > 0).slice().sort((a, b) => order(a.period) - order(b.period))
-  const yrs = (p.years ?? []).filter(([, , n]) => n >= 3)
-  const W = 400, H = 100
+  // two lines by year: residents only (the same reviews as the score above) and every Google review,
+  // so the gap made by staff thank-yous and tour reviews shows
+  const res = new Map((p.years ?? []).filter(([, , n]) => n >= MIN_YEAR).map(([y, v, n]) => [y, { v, n }]))
+  const all = new Map((p.yearsAll ?? []).filter(([, , n]) => n >= MIN_YEAR).map(([y, v, n]) => [y, { v, n }]))
+  const yrs = [...new Set([...res.keys(), ...all.keys()])].sort((a, b) => a - b)
+  const W = 400, H = 122
   const px = (i: number) => 24 + (i * (W - 48)) / Math.max(1, yrs.length - 1)
-  const py = (v: number) => 16 + ((5 - v) / 4) * (H - 38)
+  const py = (v: number) => 18 + ((5 - v) / 4) * (H - 48)
+  const line = (m: typeof res) => yrs.map((y, i) => (m.has(y) ? `${px(i)},${py(m.get(y)!.v)}` : '')).filter(Boolean).join(' ')
   return (
     <section className="fp-card">
       <div className="fp-kick">What residents say</div>
@@ -145,33 +149,34 @@ function ScoreCard({ p, r, d }: { p: Place; r: number | null; d?: FullDetail }) 
           )}
         </div>
       )}
-      {yrs.length >= 2 ? (
+      {yrs.length >= 2 && (
         <>
-          <div className="fp-sub">Residents' stars by year</div>
-          <svg viewBox={`0 0 ${W} ${H}`} className="fp-trend" role="img" aria-label="Residents' stars by year">
+          <div className="fp-sub">Stars by year</div>
+          <div className="fp-leg">
+            <span><i className="res" />People who lived here{r != null && <span className="muted"> (the score)</span>}</span>
+            <span><i className="all" />All Google reviews <span className="muted">(incl. staff thank-yous, tours)</span></span>
+          </div>
+          <svg viewBox={`0 0 ${W} ${H}`} className="fp-trend" role="img" aria-label="Stars by year: residents only and all Google reviews">
             {[1, 3, 5].map((v) => <line key={v} x1="12" x2={W - 12} y1={py(v)} y2={py(v)} stroke="#F0F1F3" />)}
-            <polyline fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinejoin="round" points={yrs.map(([, v], i) => `${px(i)},${py(v)}`).join(' ')} />
-            {yrs.map(([y, v, n], i) => (
-              <g key={y}>
-                <circle cx={px(i)} cy={py(v)} r="4" fill="#fff" stroke="var(--brand)" strokeWidth="2"><title>{y}: {v.toFixed(2)} stars from {n} resident reviews</title></circle>
-                <text x={px(i)} y={py(v) - 9} textAnchor="middle" className="fp-tv">{v.toFixed(1)}</text>
-                <text x={px(i)} y={H - 2} textAnchor="middle" className="fp-tx">{y}</text>
-              </g>
-            ))}
+            <polyline fill="none" stroke="#B4BAC3" strokeWidth="2" strokeDasharray="4 3" strokeLinejoin="round" points={line(all)} />
+            <polyline fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinejoin="round" points={line(res)} />
+            {yrs.map((y, i) => {
+              const a = all.get(y), b = res.get(y)
+              // the higher value is labelled above its point, the lower one below, so the two never collide
+              const aUp = !b || (a != null && a.v >= b.v)
+              return (
+                <g key={y}>
+                  {a && <circle cx={px(i)} cy={py(a.v)} r="3.5" fill="#fff" stroke="#B4BAC3" strokeWidth="2"><title>{y}: {a.v.toFixed(2)} stars from all {a.n} Google reviews</title></circle>}
+                  {a && <text x={px(i)} y={aUp ? py(a.v) - 9 : py(a.v) + 17} textAnchor="middle" className="fp-tv all">{a.v.toFixed(1)}</text>}
+                  {b && <circle cx={px(i)} cy={py(b.v)} r="4" fill="#fff" stroke="var(--brand)" strokeWidth="2"><title>{y}: {b.v.toFixed(2)} stars from {b.n} resident reviews</title></circle>}
+                  {b && <text x={px(i)} y={aUp ? py(b.v) + 17 : py(b.v) - 9} textAnchor="middle" className="fp-tv">{b.v.toFixed(1)}</text>}
+                  <text x={px(i)} y={H - 2} textAnchor="middle" className="fp-tx">{y}</text>
+                </g>
+              )
+            })}
           </svg>
-          <div className="fp-note">Years with fewer than 3 resident reviews are left out. Hover a point for the count.</div>
+          <div className="fp-note">A year with fewer than {MIN_YEAR} reviews is left off that line. Hover a point for the count.</div>
         </>
-      ) : per.length > 0 && (
-        <div className="fp-per">
-          <div className="fp-sub">Google stars over time <span className="muted">(all text reviews)</span></div>
-          {per.map((t) => (
-            <div key={t.period} className="fp-prow">
-              <span className="fp-pl">{t.period.startsWith('earlier') ? 'Earlier (2022+)' : 'Last 12 months'}</span>
-              <span className="fp-tbar"><i style={{ width: (t.avg_stars / 5) * 100 + '%', background: t.period.startsWith('last') ? 'var(--brand)' : '#C9CED6' }} /></span>
-              <b>{t.avg_stars.toFixed(1)}</b><span className="muted small">{t.reviews} reviews</span>
-            </div>
-          ))}
-        </div>
       )}
     </section>
   )

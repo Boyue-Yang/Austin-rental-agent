@@ -11,6 +11,7 @@ export type Place = {
   year: number | null; mgmt: string | null; website: string | null; acUrl: string | null; placeId: string
   commute: Commute; neg: Record<string, number>; pos: Record<string, number>
   years?: [number, number, number][] // resident stars by year: [year, average, reviews]
+  yearsAll?: [number, number, number][] // all Google reviews by year (thank-yous, tours included), same shape
 }
 export type Campus = Record<string, { name: string; lat: number; lng: number }>
 export type Data = { campus: Campus; priceDate: string; reviewsNewest?: string; places: Place[] }

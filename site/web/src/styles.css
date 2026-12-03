@@ -392,7 +392,6 @@ button:disabled { cursor: default; opacity: .5; }
 .fp-tip { position: absolute; right: 0; top: 26px; z-index: 5; width: 270px; background: #111827; color: #fff; font-size: 12.5px; line-height: 1.5; border-radius: 12px; padding: 10px 12px; box-shadow: 0 8px 24px rgba(15,23,42,.25); }
 .fp-tip span { color: #CBD2DC; }
 .fp-sub { font-size: 13px; color: var(--muted); margin-top: 6px; }
-.fp-per { display: flex; flex-direction: column; gap: 6px; }
 .fp-prow { display: grid; grid-template-columns: 112px 1fr 30px 76px; gap: 10px; align-items: center; font-size: 13px; }
 .fp-prow .small { text-align: right; }
 .fp-tbar { display: block; height: 6px; border-radius: 3px; background: #EEF0F2; overflow: hidden; }
@@ -460,6 +459,11 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .fp-trend { width: 100%; height: auto; }
 .fp-tv { font-size: 11px; font-weight: 600; fill: #374151; }
+.fp-tv.all { fill: #9CA3AF; font-weight: 500; }
+.fp-leg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink2); margin: 2px 0 -2px; }
+.fp-leg span { display: inline-flex; align-items: center; gap: 6px; }
+.fp-leg i { width: 16px; height: 0; border-top: 2px solid var(--brand); }
+.fp-leg i.all { border-top: 2px dashed #B4BAC3; }
 .fp-comm th:not(:first-child), .fp-comm td.num { text-align: right; width: 21%; }
 .fp-comm td { vertical-align: middle; }
 .fp-comm .fp-sort { justify-content: flex-end; }

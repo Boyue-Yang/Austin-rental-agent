@@ -64,6 +64,14 @@ def main():
             "AND l.model_version = ? AND l.review_type = 'lived_experience' AND r.rating IS NOT NULL "
             "AND r.posted_at >= '2022-01-01' GROUP BY r.place_id, y ORDER BY y", (MODEL,)):
         years.setdefault(row["place_id"], []).append([int(row["y"]), r(row["avg"]), row["n"]])
+    # every Google review by year (staff thank-yous, tour reviews and the rest included), drawn next to the
+    # resident line so the gap between the two is visible
+    years_all = {}
+    for row in conn.execute(
+            "SELECT place_id, substr(posted_at, 1, 4) AS y, AVG(rating) AS avg, COUNT(*) AS n FROM reviews "
+            "WHERE source = 'google_maps' AND rating IS NOT NULL AND posted_at >= '2022-01-01' "
+            "GROUP BY place_id, y ORDER BY y"):
+        years_all.setdefault(row["place_id"], []).append([int(row["y"]), r(row["avg"]), row["n"]])
     newest = conn.execute("SELECT MAX(posted_at) FROM reviews WHERE source = 'google_maps'").fetchone()[0]
     commute = {}
     for c in conn.execute("SELECT place_id, destination, mode, minutes FROM commute_times"):
@@ -80,6 +88,7 @@ def main():
             "google": r(s["google_rating"], 1), "googleN": s["google_review_count"],
             "resident": r(avg), "residentN": n, "shoutouts": shout.get(s["place_id"], 0),
             "lived": s["n_lived_reviews"] or 0, "years": years.get(s["place_id"], []),
+            "yearsAll": years_all.get(s["place_id"], []),
             "rentMin": s["rent_min_any"], "rent": rent, "rentMax": rent_max, "perBed": s["rent_per_bed"] == 1,
             "fees": s["required_monthly_fixed"] if s["fees_listed"] else None,
             "utilities": s["has_variable_utilities"] == 1,
