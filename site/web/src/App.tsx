@@ -13,10 +13,10 @@ type Step = { tool: string; arguments: Record<string, unknown>; result?: unknown
 type Chat = { q: string; status: 'running' | 'done' | 'error'; live: string[]; answer?: string; ids: string[]; steps: Step[]; error?: string; seconds?: number }
 type Quote = { date: string; stars: number; quote: string }
 function hideSplash() {
-  const el = document.getElementById('splash')
-  if (!el || el.classList.contains('gone')) return
-  el.classList.add('gone')
-  window.setTimeout(() => el.remove(), 400)
+  // index.html owns the start screen (first visit: product intro with an Explore button; later visits: a short loader)
+  const w = window as unknown as { splashReady?: () => void }
+  if (w.splashReady) return w.splashReady()
+  document.getElementById('splash')?.remove()
 }
 
 type Detail = {
